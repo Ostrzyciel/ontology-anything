@@ -243,6 +243,7 @@ Pass a schema with `--schema`, or leave it out and one is induced from the data.
 - OWL (Turtle, RDF/XML, OWL/XML, Functional, Manchester), SHACL shapes, OBO Foundry ontologies
 - A **Neo4j OGS** (Ontology Graph Specification) model
 - A schema exported from auto-ontology-mcp or Meta Ontology Lean
+- An ontology from the [ohi.dev](https://ohi.dev) catalog, by name: `--schema ohi:w3c/prov-o@2013`
 
 ```bash
 ontology-anything schema tests/fixtures/linkml/team.linkml.yaml          # prints the schema it read; exit 1 lists every problem

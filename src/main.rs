@@ -62,7 +62,7 @@ enum Cmd {
     /// Read a schema in any format (plain English sentences included), check it, and print it
     Schema {
         /// Schema file: YAML, JSON, OWL, SQL DDL, GraphQL, LinkML, Neo4j OGS, ... or plain
-        /// English sentences
+        /// English sentences, or an ontology from ohi.dev (`ohi:w3c/prov-o@2013`)
         file: PathBuf,
         /// Print YAML instead of JSON
         #[arg(long)]
@@ -177,7 +177,8 @@ struct ExtractArgs {
     /// Ontology schema: this engine's JSON or YAML, an auto-ontology-mcp export, or an
     /// ontology in Turtle, N-Triples, RDF/XML (.owl/.rdf), JSON-LD, OWL/XML (.owx), OWL
     /// Functional (.ofn), Manchester (.omn), SQL DDL (.sql), JSON Schema, LinkML or a Neo4j
-    /// OGS model, told apart by content. Defaults the mode to `hybrid`
+    /// OGS model, told apart by content. `ohi:<namespace>/<name>[@version][#format]` fetches
+    /// an ontology from ohi.dev instead. Defaults the mode to `hybrid`
     #[arg(short, long)]
     schema: Option<PathBuf>,
     /// Schema mode [default: hybrid with --schema, auto without]. `open` extracts free of

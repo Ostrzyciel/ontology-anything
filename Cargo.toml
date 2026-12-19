@@ -55,6 +55,9 @@ chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 oa-convert = { path = "crates/oa-convert", version = "0.1", optional = true }
 libc = "0.2"
+# `--schema ohi:<namespace>/<name>`: the ohi.dev catalog client (Apache-2.0). Its own HTTP
+# clients are off; `src/ohi.rs` sends its requests with the reqwest above.
+ohi-sdk = { version = "0.19", default-features = false, features = ["serde"] }
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
 prost = "0.13"
@@ -64,6 +67,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+# SHA-256 of a file fetched from ohi.dev, checked against its release (already in the tree).
+sha2 = "0.10"
 strsim = "0.11"
 tempfile = "3"
 thiserror = "2"

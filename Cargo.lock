@@ -1848,6 +1848,16 @@ name = "oa-names"
 version = "0.1.0"
 
 [[package]]
+name = "ohi-sdk"
+version = "0.19.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e6bceb9c641c8e59d5f7f26e91b50467dc978bcaa271047f6ec4de807b28d94"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1885,6 +1895,7 @@ dependencies = [
  "oa-charset",
  "oa-convert",
  "oa-names",
+ "ohi-sdk",
  "parquet",
  "png",
  "prost",
@@ -1896,6 +1907,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "snap",
  "strsim",
  "tempfile",

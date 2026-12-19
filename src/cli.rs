@@ -781,6 +781,15 @@ pub fn load_schema_with_warnings(path: &Path) -> Result<(OntologySchema, Vec<Str
 pub fn load_schema_with_lineage(
     path: &Path,
 ) -> Result<(OntologySchema, Vec<String>, crate::schema::SchemaOrigin)> {
+    // `ohi:w3c/prov-o@2013`: fetch the ontology from ohi.dev (or take it from the cache)
+    // and read the file like any other schema file.
+    let name = path.to_string_lossy();
+    if crate::ohi::is_ohi_ref(&name) {
+        let fetched = crate::ohi::fetch(&name)?;
+        let (schema, mut warnings, origin) = load_schema_with_lineage(&fetched.path)?;
+        warnings.extend(fetched.warnings);
+        return Ok((schema, warnings, origin));
+    }
     let raw = std::fs::read_to_string(path).map_err(|e| {
         EngineError::BadRequest(format!("cannot read schema {}: {e}", path.display()))
     })?;

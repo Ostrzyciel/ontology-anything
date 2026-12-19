@@ -73,6 +73,20 @@ Only rules that are needed for the clash are named. When just an optional proper
 
 On data, `relation_count` works like this: relations above `max` go to `held` (as `conflict` with the rule's message when no model read the file), and entities below `min` stay, with one line in `meta.warnings` such as `2 Employee entities have fewer HAS_TEAM relations than the schema's minimum of 1: Bob, Cid; kept as read`.
 
+### Use an ontology from ohi.dev
+
+Name an ontology from the [ohi.dev](https://ohi.dev) catalog instead of a file, and the engine downloads it:
+
+```bash
+ontology-anything schema ohi:w3c/prov-o@2013                                  # the latest revision of PROV-O 2013
+ontology-anything extract examples/team.csv --schema ohi:w3c/org --offline   # the latest W3C ORG
+ontology-anything schema 'ohi:w3c/prov-o@2013#linkml-yaml'                    # a format of your choice
+```
+
+A release on ohi.dev holds the publisher's own file and versions converted from it. Without `#format`, the engine takes the publisher's own file if it is OWL, RDFS, SHACL, LinkML or Neo4j OGS. Otherwise it takes the first converted file in that order. `#owl-turtle`, `#owl-rdfxml`, `#rdfs-turtle`, `#shacl-turtle`, `#linkml-yaml` and `#neo4j-yaml` pick one. On PROV-O the publisher's OWL keeps the most: 17 rules, against 5 from the LinkML file and 1 from the Neo4j file.
+
+The engine checks the file against the SHA-256 that the release lists and keeps it under `~/.cache/ontology-anything/ohi` (`ONTOLOGY_OHI_CACHE` moves it), so the next run downloads only the release's metadata. It does not download the ontologies the release builds on, and `meta.warnings` names each one (`ohi.dev: w3c/ssn@2017-revision-2026-12-10 builds on 1 ontology the engine did not fetch: ...`). Only the CLI fetches from ohi.dev. HTTP and gRPC requests still send the schema text itself.
+
 ### Describe the schema in plain English
 
 No YAML needed. Write the schema as sentences in a `.txt` file and pass it to `--schema` (or as the `ontology_schema` string over HTTP and gRPC). Rust reads it with zero model calls:

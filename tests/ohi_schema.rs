@@ -52,9 +52,9 @@ fn hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// A release with the LinkML file (listed with `sha256`), an OKF bundle `--schema` does
-/// not read, and one dependency.
-fn release(sha256: &str) -> Vec<u8> {
+/// A release with the LinkML file (listed with `sha256` and `size_bytes`), an OKF bundle
+/// `--schema` does not read, and one dependency.
+fn release(sha256: &str, size_bytes: u64) -> Vec<u8> {
     json!({
         "schema_version": 2,
         "base_url": RELEASE,
@@ -67,7 +67,7 @@ fn release(sha256: &str) -> Vec<u8> {
             {"format": "okf-zip", "url": format!("{RELEASE}team.okf.zip"), "origin": "GENERATED",
              "roots": [], "size_bytes": 1, "sha256": "0".repeat(64)},
             {"format": "linkml-yaml", "url": FILE, "origin": "UPSTREAM",
-             "roots": [FILE], "size_bytes": 1, "sha256": sha256}
+             "roots": [FILE], "size_bytes": size_bytes, "sha256": sha256}
         ],
         "dependencies": [{"base_url": "https://hub.test/files/packages/acme/people/2.0/"}],
         "title": "Team",
@@ -91,7 +91,7 @@ fn fetches_verifies_and_caches_the_release_file() {
     let bytes = team_linkml();
     let fake = Fake {
         bodies: Arc::new(BTreeMap::from([
-            (RELEASE.to_string(), release(&hex(&bytes))),
+            (RELEASE.to_string(), release(&hex(&bytes), 1)),
             (FILE.to_string(), bytes),
         ])),
         ..Default::default()
@@ -124,7 +124,7 @@ fn fetches_verifies_and_caches_the_release_file() {
 fn refuses_a_file_whose_hash_differs_from_the_release() {
     let fake = Fake {
         bodies: Arc::new(BTreeMap::from([
-            (RELEASE.to_string(), release(&"a".repeat(64))),
+            (RELEASE.to_string(), release(&"a".repeat(64), 1)),
             (FILE.to_string(), team_linkml()),
         ])),
         ..Default::default()
@@ -142,11 +142,35 @@ fn refuses_a_file_whose_hash_differs_from_the_release() {
 }
 
 #[test]
+fn refuses_a_file_the_release_lists_as_over_the_download_limit() {
+    let fake = Fake {
+        bodies: Arc::new(BTreeMap::from([
+            (
+                RELEASE.to_string(),
+                release(&hex(&team_linkml()), 600 << 20),
+            ),
+            (FILE.to_string(), team_linkml()),
+        ])),
+        ..Default::default()
+    };
+    let cache = tempfile::tempdir().unwrap();
+    let e = fetch_with(&client(&fake), cache.path(), &format!("ohi:{RELEASE}"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("is 629145600 bytes; the limit is 536870912"),
+        "{e}"
+    );
+    // The engine never asked for the file.
+    assert_eq!(*fake.asked.lock().unwrap(), [RELEASE]);
+}
+
+#[test]
 fn names_the_formats_a_release_has_when_the_one_asked_for_is_missing() {
     let fake = Fake {
         bodies: Arc::new(BTreeMap::from([(
             RELEASE.to_string(),
-            release(&"a".repeat(64)),
+            release(&"a".repeat(64), 1),
         )])),
         ..Default::default()
     };

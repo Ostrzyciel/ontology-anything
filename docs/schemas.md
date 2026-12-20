@@ -85,7 +85,7 @@ ontology-anything schema 'ohi:w3c/prov-o@2013#linkml-yaml'                    # 
 
 A release on ohi.dev holds the publisher's own file and versions converted from it. Without `#format`, the engine takes the publisher's own file if it is OWL, RDFS, SHACL, LinkML or Neo4j OGS. Otherwise it takes the first converted file in that order. `#owl-turtle`, `#owl-rdfxml`, `#rdfs-turtle`, `#shacl-turtle`, `#linkml-yaml` and `#neo4j-yaml` pick one. On PROV-O the publisher's OWL keeps the most: 17 rules, against 5 from the LinkML file and 1 from the Neo4j file.
 
-The engine checks the file against the SHA-256 that the release lists and keeps it under `~/.cache/ontology-anything/ohi` (`ONTOLOGY_OHI_CACHE` moves it), so the next run downloads only the release's metadata. It does not download the ontologies the release builds on, and `meta.warnings` names each one (`ohi.dev: w3c/ssn@2017-revision-2026-12-10 builds on 1 ontology the engine did not fetch: ...`). Only the CLI fetches from ohi.dev. HTTP and gRPC requests still send the schema text itself.
+The engine checks the file against the SHA-256 that the release lists and keeps it under `~/.cache/ontology-anything/ohi` (`ONTOLOGY_OHI_CACHE` moves it), so the next run downloads only the release's metadata. It refuses a file over 512 MB, the default limit for a URL input. It does not download the ontologies the release builds on, and `meta.warnings` names each one (`ohi.dev: w3c/ssn@2017-revision-2026-12-10 builds on 1 ontology the engine did not fetch: ...`). Only the CLI fetches from ohi.dev. HTTP and gRPC requests still send the schema text itself.
 
 ### Describe the schema in plain English
 

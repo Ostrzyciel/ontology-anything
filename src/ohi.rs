@@ -12,6 +12,7 @@
 //! It does not fetch the ontologies the release builds on, and names each one in a warning,
 //! as it does for any other part of a schema it did not read.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -128,19 +129,37 @@ pub struct Fetched {
 /// Where fetched files are kept: `ONTOLOGY_OHI_CACHE`, else `ontology-anything/ohi` in
 /// `XDG_CACHE_HOME` or `~/.cache`, else in the temp directory.
 pub fn cache_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("ONTOLOGY_OHI_CACHE") {
-        return PathBuf::from(d);
+    cache_dir_from(|k| std::env::var_os(k))
+}
+
+/// [`cache_dir`] with `var` for the environment. An empty variable counts as unset, so the
+/// cache never ends up in the current directory. So does a relative `XDG_CACHE_HOME` or
+/// `HOME`, which the XDG spec says to ignore; a relative `ONTOLOGY_OHI_CACHE` is kept,
+/// since the user set it for this engine.
+fn cache_dir_from(var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    let set = |k: &str| var(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(d) = set("ONTOLOGY_OHI_CACHE") {
+        return d;
     }
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+    let absolute = |k: &str| set(k).filter(|p| p.is_absolute());
+    let base = absolute("XDG_CACHE_HOME")
+        .or_else(|| absolute("HOME").map(|h| h.join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
     base.join("ontology-anything").join("ohi")
 }
 
+/// The most a response from ohi.dev may hold: the engine's download limit
+/// ([`crate::config::LimitsConfig::async_max_bytes`]).
+fn max_bytes() -> usize {
+    crate::config::LimitsConfig::default().async_max_bytes
+}
+
 /// Fetches `ohi:<target>[#format]` from ohi.dev into [`cache_dir`].
 pub fn fetch(reference: &str) -> Result<Fetched> {
-    let client = CatalogClient::with_http(&CatalogConfig::default(), ReqwestBridge)
+    let bridge = ReqwestBridge {
+        max_bytes: max_bytes(),
+    };
+    let client = CatalogClient::with_http(&CatalogConfig::default(), bridge)
         .map_err(|e| EngineError::Internal(format!("cannot set up the ohi.dev client: {e}")))?;
     fetch_with(&client, &cache_dir(), reference)
 }
@@ -156,6 +175,13 @@ pub fn fetch_with(client: &CatalogClient, cache: &Path, reference: &str) -> Resu
     if std::fs::read(&path).is_ok_and(|b| sha256_hex(&b).eq_ignore_ascii_case(&artifact.sha256)) {
         info!(reference, path = %path.display(), "ohi.dev schema already in the cache");
     } else {
+        let limit = max_bytes();
+        if usize::try_from(artifact.size_bytes).is_ok_and(|n| n > limit) {
+            return Err(EngineError::PayloadTooLarge(format!(
+                "{reference}: {} is {} bytes; the limit is {limit}",
+                artifact.url, artifact.size_bytes
+            )));
+        }
         let bytes = client.get(&artifact.url).map_err(failed)?;
         let got = sha256_hex(&bytes);
         if !got.eq_ignore_ascii_case(&artifact.sha256) {
@@ -200,7 +226,10 @@ fn dependency_warnings(p: &Publication) -> Vec<String> {
     )]
 }
 
-/// `<cache>/<sha256>/<file name from the URL>`, so the file keeps its extension.
+/// `<cache>/<sha256>/<file name from the URL>`, so the file keeps its extension. The URL
+/// comes from the release's metadata, so a name with anything but ASCII letters, digits,
+/// `.`, `_` and `-`, or one that starts with `.`, becomes `schema`: on Windows, `\` and `:`
+/// in a name would lead out of the cache.
 fn cached_path(cache: &Path, a: &Artifact) -> Result<PathBuf> {
     let hex = a.sha256.to_ascii_lowercase();
     if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -214,7 +243,12 @@ fn cached_path(cache: &Path, a: &Artifact) -> Result<PathBuf> {
         .split(['?', '#'])
         .next()
         .and_then(|u| u.rsplit('/').next())
-        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .filter(|n| {
+            !n.is_empty()
+                && !n.starts_with('.')
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
         .unwrap_or("schema");
     Ok(cache.join(hex).join(name))
 }
@@ -239,12 +273,23 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// The SDK's blocking [`HttpClient`] on the engine's own `reqwest`, so the build has one
 /// HTTP stack, not two. Each request runs on its own thread and runtime, which works
-/// both inside the engine's tokio runtime and outside any.
-struct ReqwestBridge;
+/// both inside the engine's tokio runtime and outside any. Like [`crate::cli::download`],
+/// it refuses a body over `max_bytes`, by its Content-Length first, then while reading it.
+struct ReqwestBridge {
+    max_bytes: usize,
+}
 
 impl HttpClient for ReqwestBridge {
     fn get(&self, url: &str, timeout: Duration) -> std::result::Result<HttpResponse, HttpError> {
         let transfer = |e: Box<dyn std::error::Error + Send + Sync>| HttpError::Transfer(e);
+        let failed = |e: reqwest::Error| {
+            if e.is_timeout() {
+                HttpError::Timeout(e.into())
+            } else {
+                transfer(e.into())
+            }
+        };
+        let max_bytes = self.max_bytes;
         std::thread::scope(|s| {
             s.spawn(|| {
                 let rt = tokio::runtime::Builder::new_current_thread()
@@ -258,29 +303,35 @@ impl HttpClient for ReqwestBridge {
                         .user_agent(concat!("ontology-anything/", env!("CARGO_PKG_VERSION")))
                         .build()
                         .map_err(|e| transfer(e.into()))?;
-                    let resp = client
+                    let mut resp = client
                         .get(url)
                         .header(reqwest::header::ACCEPT_ENCODING, "identity")
                         .send()
                         .await
-                        .map_err(|e| {
-                            if e.is_timeout() {
-                                HttpError::Timeout(e.into())
-                            } else {
-                                transfer(e.into())
-                            }
-                        })?;
+                        .map_err(failed)?;
                     let status = resp.status().as_u16();
                     let content_encoding = resp
                         .headers()
                         .get(reqwest::header::CONTENT_ENCODING)
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_string);
-                    let body = resp
-                        .bytes()
-                        .await
-                        .map(|b| b.to_vec())
-                        .map_err(|e| transfer(e.into()));
+                    let too_large = || {
+                        transfer(format!("{url} is larger than the {max_bytes}-byte limit").into())
+                    };
+                    let body = async {
+                        if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+                            return Err(too_large());
+                        }
+                        let mut body = Vec::new();
+                        while let Some(chunk) = resp.chunk().await.map_err(failed)? {
+                            if body.len() + chunk.len() > max_bytes {
+                                return Err(too_large());
+                            }
+                            body.extend_from_slice(&chunk);
+                        }
+                        Ok(body)
+                    }
+                    .await;
                     Ok(HttpResponse {
                         status,
                         content_encoding,
@@ -355,6 +406,73 @@ mod tests {
         assert!(pick(&unread, None).is_err());
     }
 
+    /// Sends `response` to the first request on a local port and returns its URL.
+    fn serve_once(response: String) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let _ = s.read(&mut [0u8; 4096]);
+                let _ = s.write_all(response.as_bytes());
+            }
+        });
+        format!("http://{addr}/x.ttl")
+    }
+
+    #[test]
+    fn refuses_a_body_over_the_limit() {
+        let bridge = ReqwestBridge { max_bytes: 10 };
+        let get =
+            |response: String| match bridge.get(&serve_once(response), Duration::from_secs(10)) {
+                Ok(r) => r.body.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+        assert_eq!(get(ok.into()).unwrap(), b"hello");
+        // The Content-Length says too much.
+        let long = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{}",
+            "a".repeat(11)
+        );
+        let e = get(long).unwrap_err();
+        assert!(e.contains("larger than the 10-byte limit"), "{e}");
+        // No Content-Length: the body runs until the connection closes.
+        let open = format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+            "a".repeat(11)
+        );
+        let e = get(open).unwrap_err();
+        assert!(e.contains("larger than the 10-byte limit"), "{e}");
+    }
+
+    #[test]
+    fn skips_empty_and_relative_cache_variables() {
+        let dir = |vars: &[(&str, &str)]| {
+            let vars: Vec<(String, OsString)> = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.into()))
+                .collect();
+            cache_dir_from(|k| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+        };
+        let tail = Path::new("ontology-anything").join("ohi");
+        let home = std::env::temp_dir().join("home");
+        let home = home.to_str().unwrap();
+        assert_eq!(dir(&[("ONTOLOGY_OHI_CACHE", "c")]), Path::new("c"));
+        assert_eq!(
+            dir(&[
+                ("ONTOLOGY_OHI_CACHE", ""),
+                ("XDG_CACHE_HOME", ""),
+                ("HOME", home)
+            ]),
+            Path::new(home).join(".cache").join(&tail)
+        );
+        assert_eq!(
+            dir(&[("XDG_CACHE_HOME", "rel"), ("HOME", "")]),
+            std::env::temp_dir().join(&tail)
+        );
+    }
+
     #[test]
     fn keeps_the_file_name_under_its_hash() {
         let a = artifact(Format::OwlTurtle, ArtifactOrigin::Upstream);
@@ -363,5 +481,22 @@ mod tests {
         let mut bad = a.clone();
         bad.sha256 = "../../etc".into();
         assert!(cached_path(Path::new("/c"), &bad).is_err());
+        // Names that would leave the cache on Windows, or hide the file, become `schema`.
+        for url in [
+            "https://hub.test/files/..\\..\\evil.ttl",
+            "https://hub.test/files/C:\\evil.ttl",
+            "https://hub.test/files/C:evil.ttl",
+            "https://hub.test/files/..",
+            "https://hub.test/files/.hidden",
+            "https://hub.test/files/",
+        ] {
+            let mut odd = a.clone();
+            odd.url = url.into();
+            assert_eq!(
+                cached_path(Path::new("/c"), &odd).unwrap(),
+                Path::new("/c").join("0".repeat(64)).join("schema"),
+                "{url}"
+            );
+        }
     }
 }

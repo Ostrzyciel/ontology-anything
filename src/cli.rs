@@ -786,10 +786,18 @@ pub fn load_schema_with_lineage(
     let name = path.to_string_lossy();
     if crate::ohi::is_ohi_ref(&name) {
         let fetched = crate::ohi::fetch(&name)?;
-        let (schema, mut warnings, origin) = load_schema_with_lineage(&fetched.path)?;
+        let (schema, mut warnings, origin) = load_schema_file(&fetched.path)?;
         warnings.extend(fetched.warnings);
         return Ok((schema, warnings, origin));
     }
+    load_schema_file(path)
+}
+
+/// [`load_schema_with_lineage`] for a file on disk, even one whose path starts with `ohi:`
+/// (the cache directory can).
+fn load_schema_file(
+    path: &Path,
+) -> Result<(OntologySchema, Vec<String>, crate::schema::SchemaOrigin)> {
     let raw = std::fs::read_to_string(path).map_err(|e| {
         EngineError::BadRequest(format!("cannot read schema {}: {e}", path.display()))
     })?;

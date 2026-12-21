@@ -63,7 +63,7 @@ run_self_test() {
     exit 1
   fi
 
-  printf '401ff2cc60b6b0fe53bed3d49c8c837aa00000c4 69de83eb695bfa0b0aab8032d3a267fe3a964bbb\n' >"$tmp/valid"
+  printf '2047e9785cf0752a50be205f4ee4ea103d5ad9c9 73259dce66bf8ad9fbf625e0e1477d948a2a0706\n' >"$tmp/valid"
   TRILOGY_SYNC_SHAS_FILE="$tmp/valid" "$0" state
 }
 

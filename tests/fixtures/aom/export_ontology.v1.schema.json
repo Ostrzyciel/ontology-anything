@@ -1,0 +1,1097 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gogoymh/auto-ontology-mcp/blob/main/src/auto_ontology_mcp/schemas/export_ontology.v1.schema.json",
+  "title": "Auto Ontology MCP export document (auto-ontology-mcp/v1)",
+  "description": "The document export_ontology writes and import_ontology reads. Unknown keys are allowed at the top level and in every object; adding keys keeps v1, any other change needs v2.",
+  "$defs": {
+    "Cardinality": {
+      "additionalProperties": true,
+      "properties": {
+        "min": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Min"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Max"
+        }
+      },
+      "title": "Cardinality",
+      "type": "object"
+    },
+    "Datasource": {
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "dialect": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Dialect"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Url"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        }
+      },
+      "required": [
+        "name",
+        "dialect",
+        "url",
+        "description"
+      ],
+      "title": "Datasource",
+      "type": "object"
+    },
+    "ExampleQuery": {
+      "additionalProperties": true,
+      "properties": {
+        "question": {
+          "title": "Question",
+          "type": "string"
+        },
+        "sql": {
+          "title": "Sql",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Note"
+        }
+      },
+      "required": [
+        "question",
+        "sql",
+        "note"
+      ],
+      "title": "ExampleQuery",
+      "type": "object"
+    },
+    "GlossaryEntry": {
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "definition": {
+          "title": "Definition",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "definition"
+      ],
+      "title": "GlossaryEntry",
+      "type": "object"
+    },
+    "KnownEntity": {
+      "additionalProperties": true,
+      "properties": {
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "aliases": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Aliases",
+          "type": "array"
+        },
+        "keys": {
+          "additionalProperties": true,
+          "title": "Keys",
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "aliases",
+        "keys"
+      ],
+      "title": "KnownEntity",
+      "type": "object"
+    },
+    "Ontology": {
+      "additionalProperties": true,
+      "description": "Schema and semantic rules carried unchanged between the Trilogy repositories.",
+      "properties": {
+        "subclass_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Subclass Of"
+        },
+        "disjoint_with": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Disjoint With"
+        },
+        "same_as": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Same As"
+        },
+        "cardinality": {
+          "$ref": "#/$defs/Cardinality"
+        },
+        "enum": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "title": "Enum",
+          "type": "array"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Key"
+        },
+        "unit": {
+          "title": "Unit",
+          "type": "string"
+        },
+        "iri": {
+          "title": "Iri",
+          "type": "string"
+        },
+        "constraints": {
+          "anyOf": [
+            {
+              "items": {},
+              "type": "array"
+            },
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Constraints"
+        }
+      },
+      "title": "Ontology",
+      "type": "object"
+    },
+    "Record": {
+      "additionalProperties": true,
+      "properties": {
+        "_status": {
+          "enum": [
+            "unverified",
+            "disputed",
+            "authorized",
+            "superseded",
+            "retracted"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "_value_history": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Value History",
+          "type": "array"
+        }
+      },
+      "required": [
+        "_status"
+      ],
+      "title": "Record",
+      "type": "object"
+    },
+    "Relationship": {
+      "additionalProperties": true,
+      "properties": {
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "proposed",
+            "rejected"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "origin": {
+          "title": "Origin",
+          "type": "string"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Confidence"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Role"
+        },
+        "is_default": {
+          "title": "Is Default",
+          "type": "boolean"
+        },
+        "cardinality": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Cardinality"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "constraints": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Constraints",
+          "type": "array"
+        },
+        "trimmed": {
+          "title": "Trimmed",
+          "type": "boolean"
+        },
+        "chance": {
+          "title": "Chance",
+          "type": "number"
+        }
+      },
+      "required": [
+        "source",
+        "target",
+        "status",
+        "origin",
+        "confidence",
+        "role",
+        "is_default",
+        "cardinality",
+        "description"
+      ],
+      "title": "Relationship",
+      "type": "object"
+    },
+    "RetiredEntity": {
+      "additionalProperties": true,
+      "properties": {
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "keys": {
+          "additionalProperties": true,
+          "title": "Keys",
+          "type": "object"
+        },
+        "status": {
+          "enum": [
+            "superseded",
+            "retracted"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "superseded_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Successor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retracted_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Retracted Reason"
+        },
+        "valid_until": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Valid Until"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "keys",
+        "status",
+        "superseded_by",
+        "retracted_reason",
+        "valid_until"
+      ],
+      "title": "RetiredEntity",
+      "type": "object"
+    },
+    "Spec": {
+      "additionalProperties": true,
+      "description": "A knowledge entity's table definition.",
+      "properties": {
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/SpecColumn"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Label"
+        }
+      },
+      "required": [
+        "table",
+        "columns"
+      ],
+      "title": "Spec",
+      "type": "object"
+    },
+    "SpecColumn": {
+      "additionalProperties": true,
+      "description": "A column of a knowledge entity; the ontology rules of the column sit beside its other keys.",
+      "properties": {
+        "subclass_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Subclass Of"
+        },
+        "disjoint_with": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Disjoint With"
+        },
+        "same_as": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Same As"
+        },
+        "cardinality": {
+          "$ref": "#/$defs/Cardinality"
+        },
+        "enum": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "title": "Enum",
+          "type": "array"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Key"
+        },
+        "unit": {
+          "title": "Unit",
+          "type": "string"
+        },
+        "iri": {
+          "title": "Iri",
+          "type": "string"
+        },
+        "constraints": {
+          "anyOf": [
+            {
+              "items": {},
+              "type": "array"
+            },
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Constraints"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "display_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Display Name"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "required": {
+          "title": "Required",
+          "type": "boolean"
+        },
+        "enum_values": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "title": "Enum Values",
+          "type": "array"
+        },
+        "ref": {
+          "title": "Ref",
+          "type": "string"
+        },
+        "ref_table": {
+          "title": "Ref Table",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "SpecColumn",
+      "type": "object"
+    },
+    "SqlAttribute": {
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "measure",
+            "filter",
+            "dimension",
+            "join",
+            "query"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "draft",
+            "certified",
+            "deprecated"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "expression": {
+          "title": "Expression",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "status",
+        "description",
+        "expression"
+      ],
+      "title": "SqlAttribute",
+      "type": "object"
+    },
+    "Successor": {
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "keys": {
+          "additionalProperties": true,
+          "title": "Keys",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "keys"
+      ],
+      "title": "Successor",
+      "type": "object"
+    },
+    "Table": {
+      "additionalProperties": true,
+      "properties": {
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "primary_key": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Primary Key",
+          "type": "array"
+        },
+        "is_junction": {
+          "title": "Is Junction",
+          "type": "boolean"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "columns": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Columns",
+          "type": "object"
+        }
+      },
+      "required": [
+        "table",
+        "primary_key",
+        "is_junction",
+        "description",
+        "columns"
+      ],
+      "title": "Table",
+      "type": "object"
+    },
+    "Term": {
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "table": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Table"
+        },
+        "status": {
+          "enum": [
+            "draft",
+            "certified",
+            "deprecated"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "synonyms": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Synonyms",
+          "type": "array"
+        },
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/TermColumn"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "sql_attributes": {
+          "items": {
+            "$ref": "#/$defs/SqlAttribute"
+          },
+          "title": "Sql Attributes",
+          "type": "array"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "spec": {
+          "$ref": "#/$defs/Spec"
+        },
+        "ontology": {
+          "$ref": "#/$defs/Ontology"
+        }
+      },
+      "required": [
+        "name",
+        "table",
+        "status",
+        "description",
+        "synonyms",
+        "columns",
+        "sql_attributes"
+      ],
+      "title": "Term",
+      "type": "object"
+    },
+    "TermColumn": {
+      "additionalProperties": true,
+      "properties": {
+        "column": {
+          "title": "Column",
+          "type": "string"
+        },
+        "display_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Display Name"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "synonyms": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Synonyms",
+          "type": "array"
+        }
+      },
+      "required": [
+        "column",
+        "display_name"
+      ],
+      "title": "TermColumn",
+      "type": "object"
+    },
+    "TermRelation": {
+      "additionalProperties": true,
+      "properties": {
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "relation": {
+          "title": "Relation",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "relation",
+        "target"
+      ],
+      "title": "TermRelation",
+      "type": "object"
+    },
+    "Truncated": {
+      "additionalProperties": true,
+      "properties": {
+        "limit": {
+          "title": "Limit",
+          "type": "integer"
+        },
+        "listed": {
+          "title": "Listed",
+          "type": "integer"
+        },
+        "total": {
+          "title": "Total",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "limit",
+        "listed",
+        "total"
+      ],
+      "title": "Truncated",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "properties": {
+    "format": {
+      "const": "auto-ontology-mcp/v1",
+      "title": "Format",
+      "type": "string"
+    },
+    "exported_at": {
+      "title": "Exported At",
+      "type": "string"
+    },
+    "datasource": {
+      "$ref": "#/$defs/Datasource"
+    },
+    "tables": {
+      "items": {
+        "$ref": "#/$defs/Table"
+      },
+      "title": "Tables",
+      "type": "array"
+    },
+    "relationships": {
+      "items": {
+        "$ref": "#/$defs/Relationship"
+      },
+      "title": "Relationships",
+      "type": "array"
+    },
+    "terms": {
+      "items": {
+        "$ref": "#/$defs/Term"
+      },
+      "title": "Terms",
+      "type": "array"
+    },
+    "glossary": {
+      "items": {
+        "$ref": "#/$defs/GlossaryEntry"
+      },
+      "title": "Glossary",
+      "type": "array"
+    },
+    "example_queries": {
+      "items": {
+        "$ref": "#/$defs/ExampleQuery"
+      },
+      "title": "Example Queries",
+      "type": "array"
+    },
+    "term_relations": {
+      "items": {
+        "$ref": "#/$defs/TermRelation"
+      },
+      "title": "Term Relations",
+      "type": "array"
+    },
+    "known_entities": {
+      "items": {
+        "$ref": "#/$defs/KnownEntity"
+      },
+      "title": "Known Entities",
+      "type": "array"
+    },
+    "retired_entities": {
+      "items": {
+        "$ref": "#/$defs/RetiredEntity"
+      },
+      "title": "Retired Entities",
+      "type": "array"
+    },
+    "known_entities_truncated": {
+      "$ref": "#/$defs/Truncated"
+    },
+    "records": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/Record"
+        },
+        "type": "array"
+      },
+      "title": "Records",
+      "type": "object"
+    },
+    "records_truncated": {
+      "$ref": "#/$defs/Truncated"
+    }
+  },
+  "required": [
+    "format",
+    "exported_at",
+    "datasource",
+    "tables",
+    "relationships",
+    "terms",
+    "glossary",
+    "example_queries",
+    "term_relations"
+  ],
+  "type": "object"
+}

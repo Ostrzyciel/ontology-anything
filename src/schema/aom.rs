@@ -36,7 +36,7 @@
 
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::serializer::auto_ontology_mcp::{ONTOLOGY_HEADING, RELATION_TYPE_PREFIX};
 
@@ -55,6 +55,293 @@ fn unwrap_reply(v: &Value) -> Option<Value> {
         .ok()
         .or_else(|| serde_yaml::from_str(doc).ok())?;
     (inner.get("format").and_then(Value::as_str) == Some(EXPORT_FORMAT)).then_some(inner)
+}
+
+/// A JSON type the official `export_ontology.v1.schema.json` (AOM-304) gives a field.
+#[derive(Clone, Copy)]
+enum Ty {
+    Str,
+    StrOrNull,
+    Arr,
+    Obj,
+    Bool,
+}
+
+impl Ty {
+    fn fits(self, v: &Value) -> bool {
+        match self {
+            Ty::Str => v.is_string(),
+            Ty::StrOrNull => v.is_string() || v.is_null(),
+            Ty::Arr => v.is_array(),
+            Ty::Obj => v.is_object(),
+            Ty::Bool => v.is_boolean(),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Ty::Str => "a string",
+            Ty::StrOrNull => "a string or null",
+            Ty::Arr => "an array",
+            Ty::Obj => "an object",
+            Ty::Bool => "a boolean",
+        }
+    }
+}
+
+/// Checks one object: each `required` key is there, and each `typed` key that is there
+/// has its type. Appends `path.key: problem` lines; false when `v` is no object.
+fn check_fields(
+    v: &Value,
+    path: &str,
+    required: &[&str],
+    typed: &[(&str, Ty)],
+    out: &mut Vec<String>,
+) -> bool {
+    let Some(m) = v.as_object() else {
+        out.push(format!("{path}: expected an object, got {}", json_kind(v)));
+        return false;
+    };
+    for r in required {
+        if !m.contains_key(*r) {
+            out.push(format!("{path}.{r}: Field required"));
+        }
+    }
+    for (k, ty) in typed {
+        if let Some(x) = m.get(*k) {
+            if !ty.fits(x) {
+                out.push(format!(
+                    "{path}.{k}: expected {}, got {}",
+                    ty.name(),
+                    json_kind(x)
+                ));
+            }
+        }
+    }
+    true
+}
+
+fn json_kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// The items of `v[key]` with their JSON paths, when it is an array.
+fn items_at<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = (String, &'a Value)> {
+    let key = key.to_string();
+    v.get(&key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(move |(i, x)| (format!("{key}[{i}]"), x))
+}
+
+/// The entity a `ref` column points to: `type: ref` with `ref: <Entity>`, or `ref:<Entity>`.
+fn ref_target(col: &Value) -> Option<(String, &'static str)> {
+    let ty = col.get("type").and_then(Value::as_str)?;
+    if let Some(t) = ty.strip_prefix("ref:") {
+        return Some((t.trim().to_string(), "type"));
+    }
+    (ty == "ref").then(|| {
+        (
+            col.get("ref")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+            "ref",
+        )
+    })
+}
+
+/// A root list of the export: its key, required item keys and typed item keys.
+type ListRule = (
+    &'static str,
+    &'static [&'static str],
+    &'static [(&'static str, Ty)],
+);
+
+/// What makes an `auto-ontology-mcp/v1` document break its official JSON Schema
+/// (`export_ontology.v1.schema.json`, AOM-304) in a way the reader cares about, one
+/// `json.path: problem` line each, as auto-ontology-mcp's `import_ontology` lists them
+/// (`terms[3].spec.table: Field required`). Only `format` and `terms` are required at the
+/// root and only `name` on a Term, so a v1 document from before AOM-304 stays valid; a
+/// field that is there must have its type, a `spec` needs `table` and `columns`, a spec
+/// column `name` and `type`, and a `ref` column must name a Term of the document.
+/// Empty for any other shape.
+pub fn export_problems(v: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if v.get("format").and_then(Value::as_str) != Some(EXPORT_FORMAT) {
+        return out;
+    }
+    let arrays = [
+        "tables",
+        "relationships",
+        "terms",
+        "glossary",
+        "example_queries",
+        "term_relations",
+        "known_entities",
+        "retired_entities",
+    ];
+    let mut root: Vec<(&str, Ty)> = arrays.iter().map(|k| (*k, Ty::Arr)).collect();
+    root.extend([
+        ("exported_at", Ty::Str),
+        ("datasource", Ty::Obj),
+        ("records", Ty::Obj),
+    ]);
+    check_fields(v, "$", &["terms"], &root, &mut out);
+    // `$.x` reads better as `x`, as import_ontology writes it.
+    for line in &mut out {
+        if let Some(rest) = line.strip_prefix("$.") {
+            *line = rest.to_string();
+        }
+    }
+    let names: HashSet<&str> = v
+        .get("terms")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.get("name").and_then(Value::as_str))
+        .collect();
+    for (path, t) in items_at(v, "terms") {
+        let typed = [
+            ("name", Ty::Str),
+            ("table", Ty::StrOrNull),
+            ("status", Ty::Str),
+            ("description", Ty::StrOrNull),
+            ("synonyms", Ty::Arr),
+            ("columns", Ty::Arr),
+            ("sql_attributes", Ty::Arr),
+            ("kind", Ty::Str),
+            ("body", Ty::Str),
+            ("spec", Ty::Obj),
+            ("ontology", Ty::Obj),
+        ];
+        if !check_fields(t, &path, &["name"], &typed, &mut out) {
+            continue;
+        }
+        let Some(spec) = t.get("spec").filter(|s| s.is_object()) else {
+            continue;
+        };
+        let sp = format!("{path}.spec");
+        let typed = [
+            ("table", Ty::Str),
+            ("columns", Ty::Arr),
+            ("keys", Ty::Arr),
+            ("label", Ty::StrOrNull),
+        ];
+        check_fields(spec, &sp, &["table", "columns"], &typed, &mut out);
+        for (cp, c) in items_at(spec, "columns") {
+            let cp = format!("{sp}.{cp}");
+            let typed = [
+                ("name", Ty::Str),
+                ("type", Ty::Str),
+                ("required", Ty::Bool),
+                ("enum_values", Ty::Arr),
+                ("ref", Ty::Str),
+                ("ref_table", Ty::Str),
+            ];
+            if !check_fields(c, &cp, &["name", "type"], &typed, &mut out) {
+                continue;
+            }
+            if let Some((target, field)) = ref_target(c) {
+                if target.is_empty() {
+                    out.push(format!("{cp}.{field}: ref column names no target entity"));
+                } else if target != "*" && !names.contains(target.as_str()) {
+                    out.push(format!(
+                        "{cp}.{field}: no Term named `{target}` to refer to"
+                    ));
+                }
+            }
+        }
+    }
+    let lists: [ListRule; 6] = [
+        (
+            "relationships",
+            &["source", "target"],
+            &[
+                ("source", Ty::Str),
+                ("target", Ty::Str),
+                ("cardinality", Ty::StrOrNull),
+            ],
+        ),
+        (
+            "term_relations",
+            &["source", "relation", "target"],
+            &[
+                ("source", Ty::Str),
+                ("relation", Ty::Str),
+                ("target", Ty::Str),
+            ],
+        ),
+        (
+            "glossary",
+            &["name"],
+            &[("name", Ty::Str), ("definition", Ty::Str)],
+        ),
+        (
+            "example_queries",
+            &["question"],
+            &[
+                ("question", Ty::Str),
+                ("sql", Ty::Str),
+                ("note", Ty::StrOrNull),
+            ],
+        ),
+        (
+            "known_entities",
+            &["type", "name"],
+            &[
+                ("type", Ty::Str),
+                ("name", Ty::Str),
+                ("aliases", Ty::Arr),
+                ("keys", Ty::Obj),
+            ],
+        ),
+        (
+            "retired_entities",
+            &["type", "name"],
+            &[
+                ("type", Ty::Str),
+                ("name", Ty::Str),
+                ("keys", Ty::Obj),
+                ("status", Ty::Str),
+            ],
+        ),
+    ];
+    for (key, required, typed) in lists {
+        for (path, x) in items_at(v, key) {
+            check_fields(x, &path, required, typed, &mut out);
+        }
+    }
+    out
+}
+
+/// At most this many `export_problems` lines reach `meta.warnings`; the rest are counted.
+const MAX_PROBLEM_LINES: usize = 10;
+
+/// `export_problems` as warning lines, each prefixed like the reader's other warnings.
+fn problem_warnings(problems: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = problems
+        .iter()
+        .take(MAX_PROBLEM_LINES)
+        .map(|p| format!("auto-ontology-mcp export: does not match export_ontology.v1: {p}"))
+        .collect();
+    if problems.len() > MAX_PROBLEM_LINES {
+        out.push(format!(
+            "auto-ontology-mcp export: {} more export_ontology.v1 problem(s) not listed",
+            problems.len() - MAX_PROBLEM_LINES
+        ));
+    }
+    out
 }
 
 fn is_define_entity(v: &Value) -> bool {
@@ -137,8 +424,9 @@ fn str_or_list(v: Option<&Value>) -> Vec<String> {
 
 /// Keys a column may carry: what auto-ontology-mcp writes, plus the rules this reader
 /// keeps (`enum_values` / `enum`, `unit`, `unique`, `pattern`, `min`, `max`, `key`,
-/// `constraints`, `iri`, `same_as`, `subclass_of`, `disjoint_with`, and `cardinality`
-/// on a ref column). Any other key is reported as not read.
+/// `constraints`, `iri`, `same_as`, `subclass_of`, `disjoint_with`, `cardinality` on a
+/// ref column, and a Term column's `synonyms`, kept as the property's aliases). Any other
+/// key is reported as not read.
 const COLUMN_KEYS: &[&str] = &[
     "name",
     "column",
@@ -163,6 +451,7 @@ const COLUMN_KEYS: &[&str] = &[
     "same_as",
     "subclass_of",
     "disjoint_with",
+    "synonyms",
 ];
 
 /// Keys an entity Term, its `spec` or a `define_entity` item may carry, rules included
@@ -411,7 +700,7 @@ fn entity_from_columns(
                         })
                     }),
                 unit: opt_str(c.get("unit")),
-                aliases: Vec::new(),
+                aliases: str_list(c.get("synonyms")),
             },
         );
     }
@@ -1302,6 +1591,21 @@ pub fn schema_from_aom_with_warnings(v: &Value) -> Result<(OntologySchema, Vec<S
     if let Some(inner) = unwrap_reply(v) {
         return schema_from_aom_with_warnings(&inner);
     }
+    let problems = export_problems(v);
+    if problems.is_empty() {
+        debug!("auto-ontology-mcp export matches export_ontology.v1 (or is no v1 document)");
+    } else {
+        for p in &problems {
+            warn!(problem = %p, "auto-ontology-mcp export does not match export_ontology.v1");
+        }
+        if !v.get("terms").is_some_and(Value::is_array) {
+            warn!("auto-ontology-mcp export rejected: no `terms` array");
+            return Err(format!(
+                "does not match export_ontology.v1: {}",
+                problems.join("; ")
+            ));
+        }
+    }
     let mut entity_types: Vec<EntityTypeDef> = Vec::new();
     let mut relation_types: Vec<RelationTypeDef> = Vec::new();
     let mut links: Vec<Link> = Vec::new();
@@ -1553,9 +1857,22 @@ pub fn schema_from_aom_with_warnings(v: &Value) -> Result<(OntologySchema, Vec<S
             );
         }
         saved_queries = saved_queries_of(terms, v.get("example_queries"));
+        // Before saved SQL was read (AOM-299) every example was "not read"; an export with
+        // no example SQL keeps that wording so its `meta.warnings` bytes stay the same.
+        let any_example_sql = v
+            .get("example_queries")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|g| opt_str(g.get("sql")).is_some());
+        let example_kind = if any_example_sql {
+            "example queries without sql"
+        } else {
+            "example queries"
+        };
         for (key, kind) in [
             ("glossary", "glossary entries"),
-            ("example_queries", "example queries without sql"),
+            ("example_queries", example_kind),
         ] {
             for g in v.get(key).and_then(Value::as_array).into_iter().flatten() {
                 if key == "example_queries" && opt_str(g.get("sql")).is_some() {
@@ -1683,7 +2000,8 @@ pub fn schema_from_aom_with_warnings(v: &Value) -> Result<(OntologySchema, Vec<S
             "auto-ontology-mcp saved queries read"
         );
     }
-    let warnings = unread.warnings();
+    let mut warnings = problem_warnings(&problems);
+    warnings.extend(unread.warnings());
     info!(
         entity_types = entity_types.len(),
         relation_types = relation_types.len(),
@@ -1718,6 +2036,120 @@ pub fn schema_from_aom_with_warnings(v: &Value) -> Result<(OntologySchema, Vec<S
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn malformed_v1_export_names_each_problem_by_json_path() {
+        let v = json!({
+            "format": "auto-ontology-mcp/v1",
+            "tables": {},
+            "terms": [
+                {"name": "Company", "spec": {"table": "company", "columns": [
+                    {"name": "name", "type": "text"}]}},
+                {"name": "Person", "synonyms": "people", "spec": {"columns": [
+                    {"name": "name", "type": "text"},
+                    {"name": "employer_id", "type": "ref", "ref": "Employer"},
+                    {"name": "team_id", "type": "ref:Team"},
+                    {"type": "text"}]}},
+                {"table": "orphans"}
+            ]
+        });
+        let problems = export_problems(&v);
+        assert_eq!(
+            problems,
+            [
+                "tables: expected an array, got an object",
+                "terms[1].synonyms: expected an array, got a string",
+                "terms[1].spec.table: Field required",
+                "terms[1].spec.columns[1].ref: no Term named `Employer` to refer to",
+                "terms[1].spec.columns[2].type: no Term named `Team` to refer to",
+                "terms[1].spec.columns[3].name: Field required",
+                "terms[2].name: Field required",
+            ]
+        );
+        let (s, w) = schema_from_aom_with_warnings(&v).unwrap();
+        assert!(s.entity_types.iter().any(|e| e.name == "Company"));
+        assert!(w.contains(
+            &"auto-ontology-mcp export: does not match export_ontology.v1: terms[1].spec.table: Field required"
+                .to_string()
+        ));
+    }
+
+    #[test]
+    fn v1_export_without_terms_array_is_an_error_with_its_path() {
+        let err = schema_from_aom_with_warnings(&json!({
+            "format": "auto-ontology-mcp/v1", "terms": {"Company": {}}
+        }))
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "does not match export_ontology.v1: terms: expected an array, got an object"
+        );
+    }
+
+    #[test]
+    fn legacy_v1_export_with_format_and_terms_only_reads_without_problems() {
+        let v = json!({"format": "auto-ontology-mcp/v1", "terms": [
+            {"name": "Company", "spec": {"table": "company", "columns": [
+                {"name": "name", "type": "text"}]}},
+            {"name": "Person", "spec": {"table": "person", "columns": [
+                {"name": "name", "type": "text"},
+                {"name": "employer_id", "type": "ref:Company"}]}}
+        ]});
+        assert!(export_problems(&v).is_empty());
+        let (s, w) = schema_from_aom_with_warnings(&v).unwrap();
+        assert_eq!(s.relation_types[0].target, "Company");
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn many_problems_are_capped_with_a_count() {
+        let terms: Vec<Value> = (0..12).map(|i| json!({"table": format!("t{i}")})).collect();
+        let w = problem_warnings(&export_problems(&json!({
+            "format": "auto-ontology-mcp/v1", "terms": terms
+        })));
+        assert_eq!(w.len(), 11);
+        assert_eq!(
+            w[10],
+            "auto-ontology-mcp export: 2 more export_ontology.v1 problem(s) not listed"
+        );
+    }
+
+    #[test]
+    fn known_entities_v1_item_problem_is_an_error_with_its_path() {
+        let err = crate::schema::known_entities_from_value(json!({
+            "format": "auto-ontology-mcp/v1", "terms": [],
+            "known_entities": [{"type": "Company", "name": "Acme"}, {"type": 3, "name": "Beta"}]
+        }))
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "known entities: does not match export_ontology.v1: known_entities[1].type: expected a string, got a number"
+        );
+    }
+
+    #[test]
+    fn example_queries_without_any_sql_keep_the_legacy_warning() {
+        let base = json!({"format": "auto-ontology-mcp/v1", "terms": [
+            {"name": "Order", "spec": {"table": "orders", "columns": [
+                {"name": "order_id", "type": "text"}]}}]});
+        let mut only_text = base.clone();
+        only_text["example_queries"] = json!([{"question": "Which orders?"}]);
+        let (_, w) = schema_from_aom_with_warnings(&only_text).unwrap();
+        assert_eq!(
+            w,
+            ["auto-ontology-mcp export: example queries not read (1): Which orders?"]
+        );
+        let mut mixed = base;
+        mixed["example_queries"] = json!([
+            {"question": "Which orders?"},
+            {"question": "How many?", "sql": "SELECT count(*) FROM orders"}
+        ]);
+        let (_, w) = schema_from_aom_with_warnings(&mixed).unwrap();
+        assert_eq!(
+            w,
+            ["auto-ontology-mcp export: example queries without sql not read (1): Which orders?"]
+        );
+    }
 
     #[test]
     fn define_entity_list_converts_refs_to_relations() {

@@ -22,7 +22,7 @@ fn tool_schemas() -> Value {
     serde_json::from_str(&raw).unwrap()
 }
 
-/// A JSON Schema subset validator: `type`, `required`, `properties`, `items`, `enum`,
+/// A JSON Schema subset validator: `type`, `required`, `properties`, `items`, `enum`, `const`,
 /// `additionalProperties`, `anyOf`, `$defs` / `$ref`. Returns every violation with its path.
 fn validate(schema: &Value, v: &Value, path: &str, errs: &mut Vec<String>) {
     validate_with_root(schema, schema, v, path, errs);
@@ -69,6 +69,11 @@ fn validate_with_root(root: &Value, schema: &Value, v: &Value, path: &str, errs:
         if !types.iter().any(|t| fits(t)) {
             errs.push(format!("{path}: expected {types:?}, got {v}"));
             return;
+        }
+    }
+    if let Some(c) = schema.get("const") {
+        if c != v {
+            errs.push(format!("{path}: {v} is not {c}"));
         }
     }
     if let Some(e) = schema.get("enum").and_then(Value::as_array) {
@@ -4595,5 +4600,317 @@ fn without_saved_queries_the_property_graph_output_is_unchanged() {
     assert_eq!(
         serde_json::to_string(&empty).unwrap(),
         r#"{"entity_types":[],"relation_types":[],"constraints":[]}"#
+    );
+}
+
+// ---- AOM-304: the official `export_ontology.v1.schema.json` and its two fixtures ----
+
+fn v1_fixture(name: &str) -> Value {
+    let raw = std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap();
+    if name.ends_with(".yaml") {
+        serde_yaml::from_str(&raw).unwrap()
+    } else {
+        serde_json::from_str(&raw).unwrap()
+    }
+}
+
+fn export_schema_errors(doc: &Value) -> Vec<String> {
+    let schema = v1_fixture("export_ontology.v1.schema.json");
+    let mut errs = Vec::new();
+    validate(&schema, doc, "export", &mut errs);
+    errs
+}
+
+/// Loads a fixture the way `--schema` does and returns its entity names, relation types
+/// (`NAME Source -> Target`), and the kinds its `auto-ontology-mcp export` warnings name.
+fn read_v1(name: &str) -> (OntologySchema, Vec<String>, Vec<String>, Vec<String>) {
+    let (schema, warnings) =
+        ontology_engine::cli::load_schema_with_warnings(Path::new(&format!("{FIXTURES}/{name}")))
+            .unwrap();
+    let entities = schema.entity_types.iter().map(|e| e.name.clone()).collect();
+    let relations = schema
+        .relation_types
+        .iter()
+        .map(|r| format!("{} {} -> {}", r.name, r.source, r.target))
+        .collect();
+    let mut kinds = Vec::new();
+    for w in warnings
+        .iter()
+        .filter(|w| w.starts_with("auto-ontology-mcp export:"))
+    {
+        assert!(
+            !w.contains("export_ontology.v1"),
+            "{name} matches its own schema: {w}"
+        );
+        let kind = w
+            .strip_prefix("auto-ontology-mcp export: ")
+            .and_then(|r| r.split(" not read (").next())
+            .unwrap();
+        kinds.push(kind.to_string());
+    }
+    (schema, entities, relations, kinds)
+}
+
+#[test]
+fn aom_v1_knowledge_fixture_reads_as_a_schema() {
+    let (schema, entities, relations, kinds) = read_v1("export_ontology.v1.knowledge.yaml");
+    // The two entity Terms with a `spec`; the built-in tables and concepts are skipped.
+    assert_eq!(entities, ["Company", "Person"]);
+    assert_eq!(relations, ["EMPLOYER Person -> Company"]);
+    let person = &schema.entity_types[1];
+    assert_eq!(person.keys, ["email"]);
+    assert_eq!(
+        person.properties["email"].enum_values.as_deref(),
+        Some(&["a@x.io".to_string()][..])
+    );
+    assert_eq!(person.properties["email"].unit.as_deref(), Some("address"));
+    // What OA cannot hold: a link to or from a concept Term (`Agent` is no entity here,
+    // `Revenue part_of Income` joins two concepts) and a free-text constraint.
+    assert_eq!(
+        kinds,
+        [
+            "term_relations to a concept",
+            "term_relations from a concept",
+            "constraints"
+        ]
+    );
+    // The same document as `--known-entities`: its current and retired rows.
+    let raw =
+        std::fs::read_to_string(format!("{FIXTURES}/export_ontology.v1.knowledge.yaml")).unwrap();
+    let known = ontology_engine::schema::parse_known_entities(&raw).unwrap();
+    let names: Vec<(&str, &str, bool)> = known
+        .iter()
+        .map(|k| (k.entity_type.as_str(), k.name.as_str(), k.is_current()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Company", "Acme", true),
+            ("Person", "a@x.io", true),
+            ("Company", "Acme", false),
+            ("Company", "Gamma", false)
+        ]
+    );
+}
+
+#[test]
+fn aom_v1_relational_fixture_reads_as_a_schema() {
+    let (schema, entities, relations, kinds) = read_v1("export_ontology.v1.relational.json");
+    assert_eq!(
+        entities,
+        [
+            "City",
+            "Customer",
+            "Employee",
+            "Order",
+            "Order Line",
+            "Product",
+            "Product Category",
+            "Region",
+            "State",
+            "Tag"
+        ]
+    );
+    // The joins with a declared key become relation types.
+    assert_eq!(
+        relations,
+        [
+            "ORDER Order Line -> Order",
+            "PARENT_CATEGORY Product Category -> Product Category",
+            "CATEGORY Product -> Product Category",
+            "REGION State -> Region"
+        ]
+    );
+    // A Term column's `synonyms` are the property's aliases.
+    let line = schema
+        .entity_types
+        .iter()
+        .find(|e| e.name == "Order Line")
+        .unwrap();
+    assert_eq!(line.properties["quantity"].aliases, ["Units"]);
+    // What OA cannot hold: a join with neither a ref column nor a declared key (its
+    // direction and name are a guess), and glossary entries.
+    assert_eq!(kinds, ["table relationships", "glossary entries"]);
+}
+
+#[test]
+fn oa_export_fixtures_pass_the_official_export_schema() {
+    let mut names: Vec<String> = std::fs::read_dir(FIXTURES)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| {
+            (n.starts_with("export_") || n.starts_with("store_export_"))
+                && (n.ends_with(".json") || n.ends_with(".yaml"))
+                && n != "export_ontology.v1.schema.json"
+        })
+        .collect();
+    names.sort();
+    assert!(names.len() >= 8, "{names:?}");
+    for name in &names {
+        let doc = v1_fixture(name);
+        assert_eq!(doc["format"], "auto-ontology-mcp/v1", "{name}");
+        let errs = export_schema_errors(&doc);
+        assert!(errs.is_empty(), "{name}:\n{}", errs.join("\n"));
+        // The reader's own check agrees with the official schema.
+        let problems = ontology_engine::schema::aom::export_problems(&doc);
+        assert!(problems.is_empty(), "{name}: {problems:?}");
+    }
+}
+
+#[test]
+fn a_broken_export_fails_both_the_official_schema_and_the_reader_check() {
+    let mut doc = v1_fixture("export_ontology.v1.relational.json");
+    doc["terms"][3].as_object_mut().unwrap().insert(
+        "spec".into(),
+        json!({"columns": [{"name": "customer_id", "type": "ref:Client"}]}),
+    );
+    let errs = export_schema_errors(&doc);
+    assert_eq!(errs, ["export.terms[3].spec: missing required `table`"]);
+    assert_eq!(
+        ontology_engine::schema::aom::export_problems(&doc),
+        [
+            "terms[3].spec.table: Field required",
+            "terms[3].spec.columns[0].type: no Term named `Client` to refer to"
+        ]
+    );
+}
+
+// ---- AOM-308: `ingest_ontology_anything` copies `auto_ontology_mcp:` lines ----
+
+use ontology_engine::serializer::auto_ontology_mcp::{
+    fold_store_loss_lines, STORE_LOSS_MAX_CHARS, STORE_LOSS_MAX_LINES, STORE_LOSS_PREFIX,
+};
+
+/// The lines this output writes with [`STORE_LOSS_PREFIX`]; each says what the store did
+/// not receive.
+const STORE_LOSS_HEADS: &[&str] = &[
+    "auto_ontology_mcp: the store keeps no ",
+    "auto_ontology_mcp: omitted invalid temporal metadata (",
+    "auto_ontology_mcp: omitted ",
+];
+
+#[test]
+fn store_loss_lines_are_the_only_lines_with_the_prefix_aom_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = orders_csv(dir.path());
+    // A schema with saved queries (from the AOM export) and a rule the store cannot keep:
+    // an asymmetric relation type from any type has no Term to ride on.
+    let pg: Value = serde_json::from_slice(&extract_orders(
+        &csv,
+        &format!("{FIXTURES}/export_with_saved_queries.json"),
+        "property_graph",
+    ))
+    .unwrap();
+    let mut schema = pg["schema"].clone();
+    schema["relation_types"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "LOCATED_IN", "source": "*", "target": "Order"}));
+    schema["constraints"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "asymmetric", "target": "LOCATED_IN"}));
+    let path = dir.path().join("schema.json");
+    std::fs::write(&path, schema.to_string()).unwrap();
+    let aom: Value = serde_json::from_slice(&extract_orders(
+        &csv,
+        path.to_str().unwrap(),
+        "auto_ontology_mcp",
+    ))
+    .unwrap();
+    check_contract(
+        &aom,
+        "orders.csv, saved queries and a rule the store cannot keep",
+    );
+    let ws = warnings(&aom);
+    let copied: Vec<&String> = ws
+        .iter()
+        .filter(|w| w.starts_with(STORE_LOSS_PREFIX))
+        .collect();
+    assert!(
+        copied
+            .iter()
+            .any(|w| w.starts_with("auto_ontology_mcp: the store keeps no saved queries (2): ")),
+        "{copied:#?}"
+    );
+    assert!(
+        copied
+            .iter()
+            .any(|w| w.starts_with("auto_ontology_mcp: the store keeps no constraints (1): ")),
+        "{copied:#?}"
+    );
+    for w in &copied {
+        assert!(
+            STORE_LOSS_HEADS.iter().any(|h| w.starts_with(h)),
+            "a prefixed line that is no delivery loss reaches the store's warnings: {w}"
+        );
+    }
+    assert!(copied.len() <= STORE_LOSS_MAX_LINES, "{copied:#?}");
+}
+
+#[test]
+fn more_than_twenty_store_loss_lines_fold_into_the_last_one() {
+    let lines: Vec<String> = (1..=25)
+        .map(|i| format!("auto_ontology_mcp: the store keeps no kind {i} (1): item {i}"))
+        .collect();
+    let folded = fold_store_loss_lines(lines.clone());
+    assert_eq!(folded.len(), 20);
+    assert_eq!(folded[..19], lines[..19]);
+    assert_eq!(
+        folded[19],
+        "auto_ontology_mcp: 6 more store-loss line(s): the store keeps no kind 20; \
+         the store keeps no kind 21; the store keeps no kind 22; the store keeps no kind 23; \
+         the store keeps no kind 24; the store keeps no kind 25"
+    );
+    // Twenty or fewer stay as they are.
+    assert_eq!(fold_store_loss_lines(lines[..20].to_vec()), lines[..20]);
+    // A fold of many long heads stays within the 500 characters the store keeps.
+    let long: Vec<String> = (0..60)
+        .map(|i| {
+            format!(
+                "auto_ontology_mcp: the store keeps no {} {i} (1): x",
+                "k".repeat(40)
+            )
+        })
+        .collect();
+    let folded = fold_store_loss_lines(long);
+    assert_eq!(folded.len(), 20);
+    assert!(folded[19].chars().count() <= STORE_LOSS_MAX_CHARS);
+    assert!(folded[19].starts_with("auto_ontology_mcp: 41 more store-loss line(s): "));
+    assert!(folded[19].ends_with(" ..."));
+}
+
+/// Mission 235 counterexample: an export whose example queries have no `sql` (none is
+/// saved) must keep the `meta.warnings` line written before saved queries were read.
+#[test]
+fn saved_query_absent_preserves_legacy_warning_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = orders_csv(dir.path());
+    let raw =
+        std::fs::read_to_string(format!("{FIXTURES}/export_with_saved_queries.json")).unwrap();
+    let mut export: Value = serde_json::from_str(&raw).unwrap();
+    export["terms"][0]["sql_attributes"] = json!([]);
+    export["example_queries"] = json!([{"question": "Which orders?"}]);
+    let path = dir.path().join("export_without_sql.json");
+    std::fs::write(&path, export.to_string()).unwrap();
+    let pg: Value = serde_json::from_slice(&extract_orders(
+        &csv,
+        path.to_str().unwrap(),
+        "property_graph",
+    ))
+    .unwrap();
+    assert!(
+        pg["schema"].get("saved_queries").is_none(),
+        "{:#}",
+        pg["schema"]
+    );
+    let ws = warnings(&pg);
+    let examples: Vec<&String> = ws
+        .iter()
+        .filter(|w| w.contains("example queries"))
+        .collect();
+    assert_eq!(
+        examples,
+        ["auto-ontology-mcp export: example queries not read (1): Which orders?"]
     );
 }

@@ -694,6 +694,60 @@ fn store_loss_warnings(ir: &OntologyIR) -> Vec<String> {
         .collect()
 }
 
+/// The line prefix auto-ontology-mcp's `ingest_ontology_anything` copies from
+/// `meta.warnings` into its reply's `warnings` (AOM-308, `trilogy._store_loss_warnings`).
+/// Every line this output writes with it is something the store did not receive.
+pub const STORE_LOSS_PREFIX: &str = "auto_ontology_mcp:";
+
+/// How many prefixed lines auto-ontology-mcp copies; it drops the rest.
+pub const STORE_LOSS_MAX_LINES: usize = 20;
+
+/// How many characters of each prefixed line auto-ontology-mcp keeps.
+pub const STORE_LOSS_MAX_CHARS: usize = 500;
+
+/// Keeps the store-loss lines within what auto-ontology-mcp copies: past
+/// [`STORE_LOSS_MAX_LINES`], the first 19 stay and the rest fold into one last line that
+/// names each folded line's head, so none is dropped without a trace.
+pub fn fold_store_loss_lines(lines: Vec<String>) -> Vec<String> {
+    if lines.len() <= STORE_LOSS_MAX_LINES {
+        debug!(
+            lines = lines.len(),
+            "auto_ontology_mcp: store-loss lines fit the store's 20-line limit"
+        );
+        return lines;
+    }
+    let keep = STORE_LOSS_MAX_LINES - 1;
+    let rest = &lines[keep..];
+    warn!(
+        lines = lines.len(),
+        folded = rest.len(),
+        "auto_ontology_mcp: store-loss lines folded to fit the store's 20-line limit"
+    );
+    // The head of each folded line: what was lost, up to its `(count)`.
+    let heads: Vec<&str> = rest
+        .iter()
+        .map(|l| {
+            let body = l.strip_prefix(STORE_LOSS_PREFIX).unwrap_or(l).trim();
+            body.find(" (").map_or(body, |i| &body[..i])
+        })
+        .collect();
+    let mut folded = format!(
+        "{STORE_LOSS_PREFIX} {} more store-loss line(s): {}",
+        rest.len(),
+        heads.join("; ")
+    );
+    if folded.chars().count() > STORE_LOSS_MAX_CHARS {
+        folded = folded
+            .chars()
+            .take(STORE_LOSS_MAX_CHARS - 4)
+            .collect::<String>()
+            + " ...";
+    }
+    let mut out = lines[..keep].to_vec();
+    out.push(folded);
+    out
+}
+
 /// Batch-level options for `auto_ontology_mcp` `records[]` (`add_records`) serialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AomSerializeOptions {
@@ -1379,6 +1433,7 @@ pub(crate) fn write(
                 "auto_ontology_mcp: omitted {omitted_glossary} blank glossary entry(ies)"
             ));
         }
+        let extra_warnings = fold_store_loss_lines(extra_warnings);
         if !extra_warnings.is_empty() {
             let w = m.entry("warnings").or_insert_with(|| json!([]));
             if let Some(a) = w.as_array_mut() {

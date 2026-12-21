@@ -660,7 +660,12 @@ constraints:
             response = await rules_client.call_tool(tool, args)
             return json.loads(response.content[0].text)
 
-        await call("ingest_ontology_anything", payload=json.dumps(rules_aom))
+        rules_reply = await call("ingest_ontology_anything", payload=json.dumps(rules_aom))
+        # AOM-308: the reply's `warnings` carry the `auto_ontology_mcp:` lines of `meta.warnings`.
+        assert any(
+            w.startswith("auto_ontology_mcp: the store keeps no constraints (1)")
+            for w in rules_reply.get("warnings", [])
+        ), rules_reply
         exported_rules = await call("export_ontology", datasource="knowledge", format="json")
     rules_export_path = scratch / "relation_rules_export_reply.json"
     rules_export_path.write_text(json.dumps(exported_rules), encoding="utf-8")
@@ -717,6 +722,30 @@ constraints:
         assert grounded[0]["source"] == "example_query", grounded
         print(f"saved query ok: stage={grounded[0]['stage']} aom_fingerprint={grounded[0]['fingerprint']} "
               f"oa_fingerprint={saved[0]['fingerprint']}")
+
+    # AOM-308: saved queries have no tool argument, so the output lists them in
+    # `meta.warnings`, and `ingest_ontology_anything` hands that line back in its reply.
+    orders_csv = scratch / "orders.csv"
+    orders_csv.write_text("order_id,amount\nO-1,120\nO-2,40\n", encoding="utf-8")
+    orders_aom = oa_extract(str(orders_csv), "--offline", "-m", "strict", "--schema",
+                            "tests/fixtures/aom/export_with_saved_queries.json", "-f", "auto_ontology_mcp")
+    loss_home = scratch / "store_saved_query_loss"
+    loss_settings = replace(
+        Settings.from_env(),
+        home=loss_home,
+        store_path=loss_home / "ontology.db",
+        vault=None,
+        token=None,
+        semantic_search=False,
+    )
+    async with Client(build_server(loss_settings)) as loss_client:
+        response = await loss_client.call_tool("ingest_ontology_anything", {"payload": json.dumps(orders_aom)})
+        reply = json.loads(response.content[0].text)
+    copied = [w for w in reply.get("warnings", []) if w.startswith("auto_ontology_mcp:")]
+    expected = [w for w in orders_aom["meta"]["warnings"] if w.startswith("auto_ontology_mcp:")]
+    assert copied == [w[:500] for w in expected][:20], (copied, expected)
+    assert any(w.startswith("auto_ontology_mcp: the store keeps no saved queries (2)") for w in copied), copied
+    print(f"store-loss warnings ok: {len(copied)} line(s) copied by ingest_ontology_anything")
 
 
 if __name__ == "__main__":

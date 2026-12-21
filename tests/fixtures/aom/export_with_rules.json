@@ -1,19 +1,22 @@
 {
   "format": "auto-ontology-mcp/v1",
   "exported_at": "2026-12-13T00:00:00+00:00",
-  "datasource": {"name": "knowledge", "dialect": "sqlite", "url": "sqlite:///placeholder"},
+  "datasource": {"name": "knowledge", "dialect": "sqlite", "url": "sqlite:///placeholder",
+                 "description": null},
   "tables": [],
   "relationships": [
     {"source": "person.employer_id", "target": "organization.id", "status": "accepted",
-     "origin": "declared", "confidence": 1.0, "cardinality": "many_to_one"},
+     "origin": "declared", "confidence": 1.0, "cardinality": "many_to_one",
+     "role": null, "is_default": true, "description": null},
     {"source": "person.badge_id", "target": "badge.id", "status": "accepted",
-     "origin": "declared", "confidence": 1.0, "cardinality": "one_to_one"}
+     "origin": "declared", "confidence": 1.0, "cardinality": "one_to_one",
+     "role": null, "is_default": true, "description": null}
   ],
   "terms": [
-    {"name": "Agent", "table": "agent", "description": "Someone or something that acts.",
+    {"name": "Agent", "table": "agent", "status": "draft", "synonyms": [], "columns": [], "sql_attributes": [], "description": "Someone or something that acts.",
      "spec": {"table": "agent", "keys": ["name"],
               "columns": [{"name": "name", "type": "text", "required": true}]}},
-    {"name": "Person", "table": "person", "description": "A person.",
+    {"name": "Person", "table": "person", "status": "draft", "synonyms": [], "columns": [], "sql_attributes": [], "description": "A person.",
      "subclass_of": "Agent",
      "iri": "https://schema.org/Person",
      "same_as": ["http://xmlns.com/foaf/0.1/Person"],
@@ -31,11 +34,11 @@
                 {"name": "employer_id", "type": "ref", "ref": "Organization", "ref_table": "organization"},
                 {"name": "badge_id", "type": "ref:Badge"}
               ]}},
-    {"name": "Organization", "table": "organization", "description": "A company.",
+    {"name": "Organization", "table": "organization", "status": "draft", "synonyms": [], "columns": [], "sql_attributes": [], "description": "A company.",
      "spec": {"table": "organization", "keys": ["name"],
               "columns": [{"name": "name", "type": "text", "required": true},
                           {"name": "headcount", "type": "integer"}]}},
-    {"name": "Badge", "table": "badge", "description": "An access badge.",
+    {"name": "Badge", "table": "badge", "status": "draft", "synonyms": [], "columns": [], "sql_attributes": [], "description": "An access badge.",
      "spec": {"table": "badge", "keys": ["code"],
               "columns": [{"name": "code", "type": "text", "required": true}]}}
   ],

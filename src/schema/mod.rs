@@ -215,6 +215,28 @@ pub fn known_entities_from_value(v: Value) -> std::result::Result<Vec<KnownEntit
     let list = match v {
         Value::Null => return Ok(Vec::new()),
         Value::Object(mut m) => {
+            if m.get("format").and_then(Value::as_str) == Some(aom::EXPORT_FORMAT) {
+                let problems = aom::export_problems(&Value::Object(m.clone()));
+                // Only the lists this reader takes stop it; the rest is the schema's business.
+                let (mine, rest): (Vec<String>, Vec<String>) =
+                    problems.into_iter().partition(|p| {
+                        p.starts_with("known_entities") || p.starts_with("retired_entities")
+                    });
+                for p in &rest {
+                    tracing::warn!(problem = %p, "known entities: export_ontology.v1 problem outside the known entities");
+                }
+                if !mine.is_empty() {
+                    tracing::warn!(
+                        problems = mine.len(),
+                        "known entities: export_ontology.v1 document rejected"
+                    );
+                    return Err(format!(
+                        "known entities: does not match export_ontology.v1: {}",
+                        mine.join("; ")
+                    ));
+                }
+                tracing::debug!("known entities: export_ontology.v1 lists checked");
+            }
             if let Some(inner) = m.remove("known_entities") {
                 if inner.is_object() {
                     return known_entities_from_value(inner);

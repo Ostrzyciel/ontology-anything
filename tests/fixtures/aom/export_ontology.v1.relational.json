@@ -1,0 +1,560 @@
+{
+  "format": "auto-ontology-mcp/v1",
+  "exported_at": "2026-12-21T00:00:00+00:00",
+  "datasource": {
+    "name": "demo",
+    "dialect": "sqlite",
+    "url": "sqlite:///demo.sqlite",
+    "description": "demo"
+  },
+  "tables": [
+    {
+      "table": "cities",
+      "primary_key": [
+        "city_id"
+      ],
+      "is_junction": false,
+      "description": null,
+      "columns": {}
+    },
+    {
+      "table": "customers",
+      "primary_key": [
+        "customer_id"
+      ],
+      "is_junction": false,
+      "description": null,
+      "columns": {}
+    },
+    {
+      "table": "employees",
+      "primary_key": [
+        "employee_id"
+      ],
+      "is_junction": false,
+      "description": null,
+      "columns": {}
+    },
+    {
+      "table": "order_lines",
+      "primary_key": [
+        "order_line_id"
+      ],
+      "is_junction": false,
+      "description": null,
+      "columns": {}
+    },
+    {
+      "table": "orders",
+      "primary_key": [
+        "order_id"
+      ],
+      "is_junction": false,
+      "description": null,
+      "columns": {}
+    },
+    {
+      "table": "product_categories",
+      "primary_key": [
+        "category_id"
+      ],
+      "is_junction": false,
+      "description": null,
+      "columns": {}
+    },
+    {
+      "table": "product_tags",
+      "primary_key": [
+        "product_id",
+        "tag_id"
+      ],
+      "is_junction": false,
+      "description": null,
+      "columns": {}
+    },
+    {
+      "table": "products",
+      "primary_key": [
+        "product_id"
+      ],
+      "is_junction": false,
+      "description": null,
+      "columns": {}
+    },
+    {
+      "table": "regions",
+      "primary_key": [
+        "region_id"
+      ],
+      "is_junction": false,
+      "description": null,
+      "columns": {}
+    },
+    {
+      "table": "states",
+      "primary_key": [
+        "state_id"
+      ],
+      "is_junction": false,
+      "description": null,
+      "columns": {}
+    },
+    {
+      "table": "tags",
+      "primary_key": [
+        "tag_id"
+      ],
+      "is_junction": false,
+      "description": null,
+      "columns": {}
+    }
+  ],
+  "relationships": [
+    {
+      "source": "cities.state_id",
+      "target": "states.state_id",
+      "status": "accepted",
+      "origin": "inferred",
+      "confidence": 0.975,
+      "role": null,
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null
+    },
+    {
+      "source": "customers.delivery_city_id",
+      "target": "cities.city_id",
+      "status": "accepted",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "role": "delivery",
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null
+    },
+    {
+      "source": "customers.billing_city_id",
+      "target": "cities.city_id",
+      "status": "accepted",
+      "origin": "manual",
+      "confidence": 1.0,
+      "role": "billing",
+      "is_default": false,
+      "cardinality": "many_to_one",
+      "description": "Billing address."
+    },
+    {
+      "source": "employees.manager_id",
+      "target": "employees.employee_id",
+      "status": "accepted",
+      "origin": "inferred",
+      "confidence": 0.85,
+      "role": "manager",
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null
+    },
+    {
+      "source": "order_lines.order_id",
+      "target": "orders.order_id",
+      "status": "accepted",
+      "origin": "declared",
+      "confidence": 1.0,
+      "role": null,
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null,
+      "constraints": [
+        "order_lines(order_id) → orders(order_id)"
+      ]
+    },
+    {
+      "source": "order_lines.product_id",
+      "target": "products.product_id",
+      "status": "accepted",
+      "origin": "inferred",
+      "confidence": 0.975,
+      "role": null,
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null
+    },
+    {
+      "source": "orders.customer_id",
+      "target": "customers.customer_id",
+      "status": "accepted",
+      "origin": "inferred",
+      "confidence": 0.975,
+      "role": null,
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null
+    },
+    {
+      "source": "orders.sales_rep_id",
+      "target": "employees.employee_id",
+      "status": "accepted",
+      "origin": "manual",
+      "confidence": 1.0,
+      "role": "sales rep",
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null
+    },
+    {
+      "source": "product_categories.parent_category_id",
+      "target": "product_categories.category_id",
+      "status": "accepted",
+      "origin": "declared",
+      "confidence": 1.0,
+      "role": null,
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null,
+      "constraints": [
+        "product_categories(parent_category_id) → product_categories(category_id)"
+      ]
+    },
+    {
+      "source": "product_tags.product_id",
+      "target": "products.product_id",
+      "status": "accepted",
+      "origin": "inferred",
+      "confidence": 0.975,
+      "role": null,
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null
+    },
+    {
+      "source": "product_tags.tag_id",
+      "target": "tags.tag_id",
+      "status": "rejected",
+      "origin": "inferred",
+      "confidence": 0.975,
+      "role": null,
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null
+    },
+    {
+      "source": "products.category_id",
+      "target": "product_categories.category_id",
+      "status": "accepted",
+      "origin": "declared",
+      "confidence": 1.0,
+      "role": null,
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null,
+      "constraints": [
+        "products(category_id) → product_categories(category_id)"
+      ]
+    },
+    {
+      "source": "states.region_id",
+      "target": "regions.region_id",
+      "status": "accepted",
+      "origin": "declared",
+      "confidence": 1.0,
+      "role": null,
+      "is_default": true,
+      "cardinality": "many_to_one",
+      "description": null,
+      "constraints": [
+        "states(region_id) → regions(region_id)"
+      ]
+    }
+  ],
+  "terms": [
+    {
+      "name": "City",
+      "table": "cities",
+      "status": "draft",
+      "description": "A city used for customer delivery and billing addresses.",
+      "synonyms": [],
+      "columns": [
+        {
+          "column": "city_id",
+          "display_name": "City ID"
+        },
+        {
+          "column": "city_name",
+          "display_name": "City Name"
+        },
+        {
+          "column": "population",
+          "display_name": "Population"
+        }
+      ],
+      "sql_attributes": []
+    },
+    {
+      "name": "Customer",
+      "table": "customers",
+      "status": "draft",
+      "description": "A customer account; one row per customer.",
+      "synonyms": [
+        "고객"
+      ],
+      "columns": [
+        {
+          "column": "customer_id",
+          "display_name": "Customer ID"
+        },
+        {
+          "column": "customer_name",
+          "display_name": "Customer Name"
+        },
+        {
+          "column": "email",
+          "display_name": "Email"
+        },
+        {
+          "column": "segment",
+          "display_name": "Segment"
+        },
+        {
+          "column": "signup_date",
+          "display_name": "Signup Date"
+        },
+        {
+          "column": "is_active",
+          "display_name": "Is Active"
+        }
+      ],
+      "sql_attributes": []
+    },
+    {
+      "name": "Employee",
+      "table": "employees",
+      "status": "draft",
+      "description": "A member of the sales organization.",
+      "synonyms": [
+        "Sales Rep"
+      ],
+      "columns": [
+        {
+          "column": "employee_id",
+          "display_name": "Employee ID"
+        },
+        {
+          "column": "full_name",
+          "display_name": "Full Name"
+        },
+        {
+          "column": "job_title",
+          "display_name": "Job Title"
+        },
+        {
+          "column": "manager_id",
+          "display_name": "Manager ID"
+        },
+        {
+          "column": "hire_date",
+          "display_name": "Hire Date"
+        }
+      ],
+      "sql_attributes": []
+    },
+    {
+      "name": "Order",
+      "table": "orders",
+      "status": "draft",
+      "description": "A customer order; one row per order.",
+      "synonyms": [],
+      "columns": [
+        {
+          "column": "order_id",
+          "display_name": "Order ID"
+        },
+        {
+          "column": "order_date",
+          "display_name": "Order Date"
+        },
+        {
+          "column": "status",
+          "display_name": "Order Status"
+        },
+        {
+          "column": "channel",
+          "display_name": "Sales Channel"
+        }
+      ],
+      "sql_attributes": [
+        {
+          "name": "Online Orders",
+          "kind": "filter",
+          "status": "draft",
+          "description": "",
+          "expression": "orders.channel = 'online'"
+        }
+      ]
+    },
+    {
+      "name": "Order Line",
+      "table": "order_lines",
+      "status": "certified",
+      "description": "One product line of an order; revenue lives here.",
+      "synonyms": [
+        "Invoice Line"
+      ],
+      "columns": [
+        {
+          "column": "order_line_id",
+          "display_name": "Order Line ID"
+        },
+        {
+          "column": "quantity",
+          "display_name": "Quantity",
+          "synonyms": [
+            "Units"
+          ]
+        },
+        {
+          "column": "unit_price",
+          "display_name": "Unit Price"
+        },
+        {
+          "column": "discount_pct",
+          "display_name": "Discount Fraction"
+        },
+        {
+          "column": "line_total",
+          "display_name": "Revenue"
+        }
+      ],
+      "sql_attributes": [
+        {
+          "name": "Total Revenue",
+          "kind": "measure",
+          "status": "certified",
+          "description": "All line revenue.",
+          "expression": "SUM(order_lines.line_total)"
+        }
+      ]
+    },
+    {
+      "name": "Product",
+      "table": "products",
+      "status": "draft",
+      "description": "A product in the catalog.",
+      "synonyms": [],
+      "columns": [
+        {
+          "column": "product_id",
+          "display_name": "Product ID"
+        },
+        {
+          "column": "product_name",
+          "display_name": "Product Name"
+        },
+        {
+          "column": "unit_price",
+          "display_name": "List Price"
+        },
+        {
+          "column": "unit_cost",
+          "display_name": "Unit Cost"
+        },
+        {
+          "column": "is_discontinued",
+          "display_name": "Is Discontinued"
+        }
+      ],
+      "sql_attributes": []
+    },
+    {
+      "name": "Product Category",
+      "table": "product_categories",
+      "status": "draft",
+      "description": "A two-level product category tree.",
+      "synonyms": [],
+      "columns": [
+        {
+          "column": "category_id",
+          "display_name": "Category ID"
+        },
+        {
+          "column": "category_name",
+          "display_name": "Category Name"
+        }
+      ],
+      "sql_attributes": []
+    },
+    {
+      "name": "Region",
+      "table": "regions",
+      "status": "draft",
+      "description": "A sales region grouping US states.",
+      "synonyms": [],
+      "columns": [
+        {
+          "column": "region_id",
+          "display_name": "Region ID"
+        },
+        {
+          "column": "region_name",
+          "display_name": "Region Name"
+        }
+      ],
+      "sql_attributes": []
+    },
+    {
+      "name": "State",
+      "table": "states",
+      "status": "draft",
+      "description": "A US state where customers live.",
+      "synonyms": [
+        "State Province"
+      ],
+      "columns": [
+        {
+          "column": "state_id",
+          "display_name": "State ID"
+        },
+        {
+          "column": "state_name",
+          "display_name": "State Name"
+        },
+        {
+          "column": "state_code",
+          "display_name": "State Code"
+        }
+      ],
+      "sql_attributes": []
+    },
+    {
+      "name": "Tag",
+      "table": "tags",
+      "status": "draft",
+      "description": "A merchandising tag.",
+      "synonyms": [],
+      "columns": [
+        {
+          "column": "tag_id",
+          "display_name": "Tag ID"
+        },
+        {
+          "column": "tag_name",
+          "display_name": "Tag Name"
+        }
+      ],
+      "sql_attributes": []
+    }
+  ],
+  "glossary": [
+    {
+      "name": "AOV",
+      "definition": "Average order value: revenue divided by orders."
+    }
+  ],
+  "example_queries": [
+    {
+      "question": "How many orders are there?",
+      "sql": "SELECT COUNT(*) FROM orders",
+      "note": "A plain count."
+    }
+  ],
+  "term_relations": []
+}

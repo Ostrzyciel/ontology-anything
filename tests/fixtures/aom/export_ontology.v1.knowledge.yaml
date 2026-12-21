@@ -1,0 +1,1270 @@
+known_entities:
+- type: Company
+  name: Acme
+  aliases: []
+  keys:
+    name: Acme
+- type: Person
+  name: a@x.io
+  aliases: []
+  keys:
+    email: a@x.io
+retired_entities:
+- type: Company
+  name: Acme
+  keys:
+    name: Acme
+  status: superseded
+  superseded_by:
+    name: Acme
+    keys:
+      name: Acme
+  retracted_reason: null
+  valid_until: '2025-01-01'
+- type: Company
+  name: Gamma
+  keys:
+    name: Gamma
+  status: retracted
+  superseded_by: null
+  retracted_reason: duplicate
+  valid_until: '2026-01-31'
+format: auto-ontology-mcp/v1
+exported_at: '2026-12-21T00:00:00+00:00'
+datasource:
+  name: knowledge
+  dialect: sqlite
+  url: sqlite:///knowledge.db
+  description: 'Personal knowledge store: entities, concepts and sources saved by the assistant.'
+tables:
+- table: company
+  primary_key:
+  - id
+  is_junction: false
+  description: null
+  columns:
+    id: Row id in the knowledge store
+- table: conflicts
+  primary_key:
+  - id
+  is_junction: false
+  description: null
+  columns:
+    status: open, resolved or dismissed.
+- table: passage_terms
+  primary_key:
+  - passage_id
+  - term_id
+  is_junction: false
+  description: null
+  columns:
+    term_id: Id of the Term in the terms table.
+- table: passages
+  primary_key:
+  - id
+  is_junction: false
+  description: null
+  columns:
+    id: Row id of the passage.
+    source_id: The source the passage comes from (sources.id).
+    kind: quote (words as written), summary (a section in other words) or note (the user's comment).
+    heading: Section heading in the original, used for [[note#heading]] links.
+    locator: Page, timestamp or line in the original.
+    status: unverified, disputed, authorized, superseded or retracted.
+- table: passages_fts
+  primary_key: []
+  is_junction: false
+  description: null
+  columns: {}
+- table: person
+  primary_key:
+  - id
+  is_junction: false
+  description: null
+  columns:
+    id: Row id in the knowledge store
+- table: sources
+  primary_key:
+  - id
+  is_junction: false
+  description: null
+  columns:
+    id: Row id in the knowledge store
+    kind: pdf, image, web, note, conversation, email, ...
+    uri: File path or URL of the original
+    content: Transcribed text or excerpt
+    original: Vault-relative path of the full original in the Obsidian vault; link it as [[path]]
+    tags: JSON array of source classification tags used for conflict resolution priority
+    authority: Authority grade of the source (e.g. official, primary, secondary, unverified, or numeric rank)
+- table: sources_fts
+  primary_key: []
+  is_junction: false
+  description: null
+  columns: {}
+- table: term_relations
+  primary_key:
+  - id
+  is_junction: false
+  description: null
+  columns:
+    relation: snake_case verb such as is_a, part_of, causes.
+    source_id: Source that supports the link (sources.id).
+    evidence: Quote that supports the link.
+    value_history: JSON list of previous relation states.
+    status: unverified, disputed, authorized, superseded or retracted.
+- table: term_sources
+  primary_key:
+  - term_id
+  - source_id
+  is_junction: false
+  description: null
+  columns: {}
+- table: terms
+  primary_key:
+  - id
+  is_junction: false
+  description: null
+  columns:
+    id: Term id, the same as in get_term.
+    kind: entity (has records) or concept (has a body).
+    status: draft, certified or deprecated.
+    synonyms: Comma-separated other names.
+    body: Markdown page of the Term.
+    record_table: For entities, the table that holds their records.
+- table: terms_fts
+  primary_key: []
+  is_junction: false
+  description: null
+  columns: {}
+relationships:
+- source: company._source_id
+  target: sources.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - company(_source_id) → sources(id)
+- source: conflicts.existing_source_id
+  target: sources.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - conflicts(existing_source_id) → sources(id)
+- source: conflicts.incoming_source_id
+  target: sources.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: false
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - conflicts(incoming_source_id) → sources(id)
+- source: passage_terms.passage_id
+  target: passages.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - passage_terms(passage_id) → passages(id)
+- source: passage_terms.term_id
+  target: terms.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - passage_terms(term_id) → terms(id)
+- source: passages.source_id
+  target: sources.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - passages(source_id) → sources(id)
+- source: passages_fts.passage_id
+  target: passages.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+- source: passages_fts.source_id
+  target: sources.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+- source: person.employer_id
+  target: company.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - person(employer_id) → company(id)
+- source: person._source_id
+  target: sources.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - person(_source_id) → sources(id)
+- source: sources_fts.source_id
+  target: sources.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+- source: term_relations.from_term_id
+  target: terms.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - term_relations(from_term_id) → terms(id)
+- source: term_relations.to_term_id
+  target: terms.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: false
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - term_relations(to_term_id) → terms(id)
+- source: term_relations.source_id
+  target: sources.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - term_relations(source_id) → sources(id)
+- source: term_sources.term_id
+  target: terms.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - term_sources(term_id) → terms(id)
+- source: term_sources.source_id
+  target: sources.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+  constraints:
+  - term_sources(source_id) → sources(id)
+- source: terms_fts.term_id
+  target: terms.id
+  status: accepted
+  origin: declared
+  confidence: 1.0
+  role: null
+  is_default: true
+  cardinality: many_to_one
+  description: null
+terms:
+- name: Company
+  table: company
+  status: draft
+  description: ''
+  synonyms: []
+  columns:
+  - column: id
+    display_name: Company ID
+    description: Row id in the knowledge store
+  - column: name
+    display_name: Name
+  - column: ceo
+    display_name: Ceo
+  sql_attributes: []
+  spec:
+    table: company
+    columns:
+    - name: name
+      type: text
+      display_name: null
+      description: null
+      required: true
+    - name: ceo
+      type: text
+      display_name: null
+      description: null
+      required: false
+    keys:
+    - name
+    label: name
+- name: Fact Conflict
+  table: conflicts
+  status: draft
+  description: Conflicting values recorded by add_records(on_conflict='flag') when two sources disagree on the same entity
+    record. Inspect with list_conflicts and resolve with resolve_conflict.
+  synonyms:
+  - 충돌
+  columns:
+  - column: id
+    display_name: Conflict ID
+  - column: entity
+    display_name: Entity
+  - column: table_name
+    display_name: Table Name
+  - column: record_id
+    display_name: Record ID
+  - column: field_name
+    display_name: Field Name
+  - column: status
+    display_name: Conflict Status
+    description: open, resolved or dismissed.
+  - column: existing_values
+    display_name: Existing Values
+  - column: incoming_values
+    display_name: Incoming Values
+  - column: existing_source_id
+    display_name: Existing Source ID
+  - column: incoming_source_id
+    display_name: Incoming Source ID
+  - column: existing_locator
+    display_name: Existing Locator
+  - column: incoming_locator
+    display_name: Incoming Locator
+  - column: existing_evidence
+    display_name: Existing Evidence
+  - column: incoming_evidence
+    display_name: Incoming Evidence
+  - column: resolution
+    display_name: Resolution
+  - column: resolution_policy
+    display_name: Resolution Policy
+  - column: resolved_by
+    display_name: Resolved By
+  - column: resolved_at
+    display_name: Resolved At
+  - column: note
+    display_name: Note
+  - column: created_at
+    display_name: Created At
+  sql_attributes: []
+  spec:
+    table: conflicts
+    columns:
+    - name: id
+      type: integer
+      display_name: Conflict ID
+      description: null
+      required: false
+    - name: entity
+      type: text
+      display_name: Entity
+      description: null
+      required: false
+    - name: table_name
+      type: text
+      display_name: Table Name
+      description: null
+      required: false
+    - name: record_id
+      type: integer
+      display_name: Record ID
+      description: null
+      required: false
+    - name: field_name
+      type: text
+      display_name: Field Name
+      description: null
+      required: false
+    - name: status
+      type: text
+      display_name: Conflict Status
+      description: open, resolved or dismissed.
+      required: false
+    - name: existing_values
+      type: text
+      display_name: Existing Values
+      description: null
+      required: false
+    - name: incoming_values
+      type: text
+      display_name: Incoming Values
+      description: null
+      required: false
+    - name: existing_source_id
+      type: integer
+      display_name: Existing Source ID
+      description: null
+      required: false
+    - name: incoming_source_id
+      type: integer
+      display_name: Incoming Source ID
+      description: null
+      required: false
+    - name: existing_locator
+      type: text
+      display_name: Existing Locator
+      description: null
+      required: false
+    - name: incoming_locator
+      type: text
+      display_name: Incoming Locator
+      description: null
+      required: false
+    - name: existing_evidence
+      type: text
+      display_name: Existing Evidence
+      description: null
+      required: false
+    - name: incoming_evidence
+      type: text
+      display_name: Incoming Evidence
+      description: null
+      required: false
+    - name: resolution
+      type: text
+      display_name: Resolution
+      description: null
+      required: false
+    - name: resolution_policy
+      type: text
+      display_name: Resolution Policy
+      description: null
+      required: false
+    - name: resolved_by
+      type: text
+      display_name: Resolved By
+      description: null
+      required: false
+    - name: resolved_at
+      type: datetime
+      display_name: Resolved At
+      description: null
+      required: false
+    - name: note
+      type: text
+      display_name: Note
+      description: null
+      required: false
+    - name: created_at
+      type: datetime
+      display_name: Created At
+      description: null
+      required: false
+    keys: []
+    label: null
+    builtin: true
+- name: Income
+  table: null
+  status: draft
+  description: ''
+  synonyms: []
+  columns: []
+  sql_attributes: []
+  kind: concept
+- name: Ontology Relation
+  table: term_relations
+  status: draft
+  description: 'Typed links between Terms (is_a, part_of, causes, related_to, ...): one row per link from from_term to to_term,
+    with the source that supports it. Walk chains with WITH RECURSIVE, e.g. every concept that is_a X directly or indirectly.'
+  synonyms:
+  - 온톨로지 관계
+  columns:
+  - column: id
+    display_name: Relation ID
+  - column: from_term_id
+    display_name: From Term ID
+  - column: from_term
+    display_name: From Term
+  - column: relation
+    display_name: Relation
+    description: snake_case verb such as is_a, part_of, causes.
+  - column: to_term_id
+    display_name: To Term ID
+  - column: to_term
+    display_name: To Term
+  - column: description
+    display_name: Relation Description
+  - column: source_id
+    display_name: Source ID
+    description: Source that supports the link (sources.id).
+  - column: evidence
+    display_name: Evidence
+    description: Quote that supports the link.
+  - column: valid_from
+    display_name: Valid From
+  - column: valid_until
+    display_name: Valid Until
+  - column: superseded_by
+    display_name: Superseded By
+  - column: retracted_reason
+    display_name: Retracted Reason
+  - column: value_history
+    display_name: Value History
+    description: JSON list of previous relation states.
+  - column: status
+    display_name: Approval Status
+    description: unverified, disputed, authorized, superseded or retracted.
+  - column: authorized_by
+    display_name: Authorized By
+  - column: authorized_at
+    display_name: Authorized At
+  - column: created_at
+    display_name: Created At
+  sql_attributes: []
+  spec:
+    table: term_relations
+    columns:
+    - name: id
+      type: text
+      display_name: Relation ID
+      description: null
+      required: false
+    - name: from_term_id
+      type: text
+      display_name: From Term ID
+      description: null
+      required: false
+    - name: from_term
+      type: text
+      display_name: From Term
+      description: null
+      required: false
+    - name: relation
+      type: text
+      display_name: Relation
+      description: snake_case verb such as is_a, part_of, causes.
+      required: false
+    - name: to_term_id
+      type: text
+      display_name: To Term ID
+      description: null
+      required: false
+    - name: to_term
+      type: text
+      display_name: To Term
+      description: null
+      required: false
+    - name: description
+      type: text
+      display_name: Relation Description
+      description: null
+      required: false
+    - name: source_id
+      type: integer
+      display_name: Source ID
+      description: Source that supports the link (sources.id).
+      required: false
+    - name: evidence
+      type: text
+      display_name: Evidence
+      description: Quote that supports the link.
+      required: false
+    - name: valid_from
+      type: datetime
+      display_name: Valid From
+      description: null
+      required: false
+    - name: valid_until
+      type: datetime
+      display_name: Valid Until
+      description: null
+      required: false
+    - name: superseded_by
+      type: text
+      display_name: Superseded By
+      description: null
+      required: false
+    - name: retracted_reason
+      type: text
+      display_name: Retracted Reason
+      description: null
+      required: false
+    - name: value_history
+      type: text
+      display_name: Value History
+      description: JSON list of previous relation states.
+      required: false
+    - name: status
+      type: text
+      display_name: Approval Status
+      description: unverified, disputed, authorized, superseded or retracted.
+      required: false
+    - name: authorized_by
+      type: text
+      display_name: Authorized By
+      description: null
+      required: false
+    - name: authorized_at
+      type: datetime
+      display_name: Authorized At
+      description: null
+      required: false
+    - name: created_at
+      type: datetime
+      display_name: Created At
+      description: null
+      required: false
+    keys: []
+    label: null
+    builtin: true
+- name: Ontology Term
+  table: terms
+  status: draft
+  description: 'Every entity and concept in the knowledge store, mirrored from the ontology so SQL can read it: name, kind
+    (entity or concept), status, definition, synonyms and markdown body. Read-only; change Terms with save_concept, define_entity
+    or update_term.'
+  synonyms:
+  - 온톨로지 용어
+  columns:
+  - column: id
+    display_name: Term ID
+    description: Term id, the same as in get_term.
+  - column: name
+    display_name: Term Name
+  - column: kind
+    display_name: Term Kind
+    description: entity (has records) or concept (has a body).
+  - column: status
+    display_name: Term Status
+    description: draft, certified or deprecated.
+  - column: description
+    display_name: Definition
+  - column: synonyms
+    display_name: Synonyms
+    description: Comma-separated other names.
+  - column: body
+    display_name: Body
+    description: Markdown page of the Term.
+  - column: record_table
+    display_name: Record Table
+    description: For entities, the table that holds their records.
+  - column: updated_at
+    display_name: Updated At
+  sql_attributes: []
+  spec:
+    table: terms
+    columns:
+    - name: id
+      type: text
+      display_name: Term ID
+      description: Term id, the same as in get_term.
+      required: false
+    - name: name
+      type: text
+      display_name: Term Name
+      description: null
+      required: false
+    - name: kind
+      type: text
+      display_name: Term Kind
+      description: entity (has records) or concept (has a body).
+      required: false
+    - name: status
+      type: text
+      display_name: Term Status
+      description: draft, certified or deprecated.
+      required: false
+    - name: description
+      type: text
+      display_name: Definition
+      description: null
+      required: false
+    - name: synonyms
+      type: text
+      display_name: Synonyms
+      description: Comma-separated other names.
+      required: false
+    - name: body
+      type: text
+      display_name: Body
+      description: Markdown page of the Term.
+      required: false
+    - name: record_table
+      type: text
+      display_name: Record Table
+      description: For entities, the table that holds their records.
+      required: false
+    - name: updated_at
+      type: datetime
+      display_name: Updated At
+      description: null
+      required: false
+    keys: []
+    label: null
+    builtin: true
+- name: Ontology Term Source
+  table: term_sources
+  status: draft
+  description: 'Which sources a Term''s definition or body came from, with locator and quote: one row per Term and source.'
+  synonyms: []
+  columns:
+  - column: term_id
+    display_name: Term ID
+  - column: term
+    display_name: Term Name
+  - column: source_id
+    display_name: Source ID
+  - column: locator
+    display_name: Locator
+  - column: evidence
+    display_name: Evidence
+  sql_attributes: []
+  spec:
+    table: term_sources
+    columns:
+    - name: term_id
+      type: text
+      display_name: Term ID
+      description: null
+      required: false
+    - name: term
+      type: text
+      display_name: Term Name
+      description: null
+      required: false
+    - name: source_id
+      type: integer
+      display_name: Source ID
+      description: null
+      required: false
+    - name: locator
+      type: text
+      display_name: Locator
+      description: null
+      required: false
+    - name: evidence
+      type: text
+      display_name: Evidence
+      description: null
+      required: false
+    keys: []
+    label: null
+    builtin: true
+- name: Passage Search Index
+  table: passages_fts
+  status: draft
+  description: Full-text index of passages (heading and text). Filter with passages_fts MATCH '"word"*' (quote each word and
+    add * so 'word' also matches words with a Korean particle attached; several words separated by spaces must all match,
+    join them with OR for any). Rank with ORDER BY bm25(passages_fts) and show where it matched with snippet(passages_fts,
+    -1, '[', ']', '…', 12). MATCH finds whole words and their prefixes only; for a substring inside a compound (망각곡선) use
+    LIKE '%곡선%' on the base table, or call search_text, which does both. Join passages_fts.passage_id = passages.id.
+  synonyms:
+  - 전문 검색
+  columns:
+  - column: passage_id
+    display_name: Passage ID
+  - column: source_id
+    display_name: Source ID
+  - column: heading
+    display_name: Indexed Heading
+  - column: text
+    display_name: Indexed Text
+  sql_attributes: []
+  spec:
+    table: passages_fts
+    columns:
+    - name: passage_id
+      type: integer
+      display_name: Passage ID
+      description: null
+      required: false
+    - name: source_id
+      type: integer
+      display_name: Source ID
+      description: null
+      required: false
+    - name: heading
+      type: text
+      display_name: Indexed Heading
+      description: null
+      required: false
+    - name: text
+      type: text
+      display_name: Indexed Text
+      description: null
+      required: false
+    keys: []
+    label: null
+    builtin: true
+- name: Passage Term Link
+  table: passage_terms
+  status: draft
+  description: 'Which Terms a passage is about: one row per passage and Term. Join passage_terms.passage_id = passages.id
+    and passage_terms.term_id = terms.id.'
+  synonyms: []
+  columns:
+  - column: passage_id
+    display_name: Passage ID
+  - column: term_id
+    display_name: Term ID
+    description: Id of the Term in the terms table.
+  sql_attributes: []
+  spec:
+    table: passage_terms
+    columns:
+    - name: passage_id
+      type: integer
+      display_name: Passage ID
+      description: null
+      required: false
+    - name: term_id
+      type: text
+      display_name: Term ID
+      description: Id of the Term in the terms table.
+      required: false
+    keys: []
+    label: null
+    builtin: true
+- name: Person
+  table: person
+  status: draft
+  description: A human being.
+  synonyms: []
+  columns:
+  - column: id
+    display_name: Person ID
+    description: Row id in the knowledge store
+  - column: name
+    display_name: Name
+  - column: email
+    display_name: Email
+  - column: employer_id
+    display_name: Company
+  sql_attributes: []
+  spec:
+    table: person
+    columns:
+    - name: name
+      type: text
+      display_name: null
+      description: null
+      required: true
+    - name: email
+      type: text
+      display_name: null
+      description: null
+      required: false
+      enum_values:
+      - a@x.io
+      cardinality:
+        min: 1
+        max: 1
+      unit: address
+    - name: employer_id
+      type: ref
+      display_name: Company
+      description: null
+      required: false
+      ref: Company
+      ref_table: company
+      same_as: http://www.w3.org/ns/org#memberOf
+    keys:
+    - email
+    label: email
+  ontology:
+    subclass_of: Agent
+    key:
+    - email
+    constraints:
+    - an email is unique
+- name: Revenue
+  table: null
+  status: draft
+  description: Money earned from sales.
+  synonyms:
+  - Sales
+  columns: []
+  sql_attributes: []
+  kind: concept
+  body: '## Notes
+
+    Counted when paid.'
+  ontology:
+    cardinality:
+      min: 0
+    unit: USD
+- name: Source
+  table: sources
+  status: draft
+  description: A document, image, web page, note or conversation that knowledge was taken from.
+  synonyms: []
+  columns:
+  - column: id
+    display_name: Source ID
+    description: Row id in the knowledge store
+  - column: title
+    display_name: Title
+  - column: kind
+    display_name: Kind
+    description: pdf, image, web, note, conversation, email, ...
+  - column: uri
+    display_name: URI
+    description: File path or URL of the original
+  - column: author
+    display_name: Author
+  - column: published_on
+    display_name: Published On
+  - column: captured_at
+    display_name: Captured At
+  - column: summary
+    display_name: Summary
+  - column: content
+    display_name: Content
+    description: Transcribed text or excerpt
+  - column: original
+    display_name: Original in Obsidian
+    description: Vault-relative path of the full original in the Obsidian vault; link it as [[path]]
+  - column: tags
+    display_name: Tags
+    description: JSON array of source classification tags used for conflict resolution priority
+  - column: authority
+    display_name: Authority
+    description: Authority grade of the source (e.g. official, primary, secondary, unverified, or numeric rank)
+  sql_attributes: []
+  spec:
+    table: sources
+    columns:
+    - name: title
+      type: text
+      display_name: Title
+      required: true
+    - name: kind
+      type: text
+      display_name: Kind
+      description: pdf, image, web, note, conversation, email, ...
+    - name: uri
+      type: text
+      display_name: URI
+      description: File path or URL of the original
+    - name: author
+      type: text
+      display_name: Author
+    - name: published_on
+      type: date
+      display_name: Published On
+    - name: captured_at
+      type: datetime
+      display_name: Captured At
+    - name: summary
+      type: text
+      display_name: Summary
+    - name: content
+      type: text
+      display_name: Content
+      description: Transcribed text or excerpt
+    - name: original
+      type: text
+      display_name: Original in Obsidian
+      description: Vault-relative path of the full original in the Obsidian vault; link it as [[path]]
+    - name: tags
+      type: text
+      display_name: Tags
+      description: JSON array of source classification tags used for conflict resolution priority
+    - name: authority
+      type: text
+      display_name: Authority
+      description: Authority grade of the source (e.g. official, primary, secondary, unverified, or numeric rank)
+    keys: []
+    label: title
+    builtin: true
+- name: Source Passage
+  table: passages
+  status: draft
+  description: An excerpt (kind quote) or a section summary (kind summary) of one source, saved with save_passages so it can
+    be searched and cited. The full original stays in the Obsidian vault (sources.original); heading and locator say where
+    in it. Join passages.source_id = sources.id.
+  synonyms:
+  - 발췌
+  columns:
+  - column: id
+    display_name: Passage ID
+    description: Row id of the passage.
+  - column: source_id
+    display_name: Source ID
+    description: The source the passage comes from (sources.id).
+  - column: kind
+    display_name: Passage Kind
+    description: quote (words as written), summary (a section in other words) or note (the user's comment).
+  - column: heading
+    display_name: Heading
+    description: Section heading in the original, used for [[note#heading]] links.
+  - column: locator
+    display_name: Locator
+    description: Page, timestamp or line in the original.
+  - column: text
+    display_name: Passage Text
+  - column: note
+    display_name: Passage Note
+  - column: status
+    display_name: Approval Status
+    description: unverified, disputed, authorized, superseded or retracted.
+  - column: authorized_by
+    display_name: Authorized By
+  - column: authorized_at
+    display_name: Authorized At
+  - column: created_at
+    display_name: Created At
+  - column: updated_at
+    display_name: Updated At
+  sql_attributes: []
+  spec:
+    table: passages
+    columns:
+    - name: id
+      type: integer
+      display_name: Passage ID
+      description: Row id of the passage.
+      required: false
+    - name: source_id
+      type: integer
+      display_name: Source ID
+      description: The source the passage comes from (sources.id).
+      required: false
+    - name: kind
+      type: text
+      display_name: Passage Kind
+      description: quote (words as written), summary (a section in other words) or note (the user's comment).
+      required: false
+    - name: heading
+      type: text
+      display_name: Heading
+      description: Section heading in the original, used for [[note#heading]] links.
+      required: false
+    - name: locator
+      type: text
+      display_name: Locator
+      description: Page, timestamp or line in the original.
+      required: false
+    - name: text
+      type: text
+      display_name: Passage Text
+      description: null
+      required: false
+    - name: note
+      type: text
+      display_name: Passage Note
+      description: null
+      required: false
+    - name: status
+      type: text
+      display_name: Approval Status
+      description: unverified, disputed, authorized, superseded or retracted.
+      required: false
+    - name: authorized_by
+      type: text
+      display_name: Authorized By
+      description: null
+      required: false
+    - name: authorized_at
+      type: datetime
+      display_name: Authorized At
+      description: null
+      required: false
+    - name: created_at
+      type: datetime
+      display_name: Created At
+      description: null
+      required: false
+    - name: updated_at
+      type: datetime
+      display_name: Updated At
+      description: null
+      required: false
+    keys: []
+    label: null
+    builtin: true
+- name: Source Search Index
+  table: sources_fts
+  status: draft
+  description: Full-text index of source titles, summaries and content. Filter with sources_fts MATCH '"word"*' (quote each
+    word and add * so 'word' also matches words with a Korean particle attached; several words separated by spaces must all
+    match, join them with OR for any). Rank with ORDER BY bm25(sources_fts) and show where it matched with snippet(sources_fts,
+    -1, '[', ']', '…', 12). MATCH finds whole words and their prefixes only; for a substring inside a compound (망각곡선) use
+    LIKE '%곡선%' on the base table, or call search_text, which does both. Join sources_fts.source_id = sources.id.
+  synonyms: []
+  columns:
+  - column: source_id
+    display_name: Source ID
+  - column: title
+    display_name: Indexed Title
+  - column: summary
+    display_name: Indexed Summary
+  - column: content
+    display_name: Indexed Content
+  sql_attributes: []
+  spec:
+    table: sources_fts
+    columns:
+    - name: source_id
+      type: integer
+      display_name: Source ID
+      description: null
+      required: false
+    - name: title
+      type: text
+      display_name: Indexed Title
+      description: null
+      required: false
+    - name: summary
+      type: text
+      display_name: Indexed Summary
+      description: null
+      required: false
+    - name: content
+      type: text
+      display_name: Indexed Content
+      description: null
+      required: false
+    keys: []
+    label: null
+    builtin: true
+- name: Term Search Index
+  table: terms_fts
+  status: draft
+  description: Full-text index of Term names, synonyms, definitions and bodies. Filter with terms_fts MATCH '"word"*' (quote
+    each word and add * so 'word' also matches words with a Korean particle attached; several words separated by spaces must
+    all match, join them with OR for any). Rank with ORDER BY bm25(terms_fts) and show where it matched with snippet(terms_fts,
+    -1, '[', ']', '…', 12). MATCH finds whole words and their prefixes only; for a substring inside a compound (망각곡선) use
+    LIKE '%곡선%' on the base table, or call search_text, which does both. Join terms_fts.term_id = terms.id.
+  synonyms: []
+  columns:
+  - column: term_id
+    display_name: Term ID
+  - column: name
+    display_name: Indexed Name
+  - column: synonyms
+    display_name: Indexed Synonyms
+  - column: description
+    display_name: Indexed Definition
+  - column: body
+    display_name: Indexed Body
+  sql_attributes: []
+  spec:
+    table: terms_fts
+    columns:
+    - name: term_id
+      type: text
+      display_name: Term ID
+      description: null
+      required: false
+    - name: name
+      type: text
+      display_name: Indexed Name
+      description: null
+      required: false
+    - name: synonyms
+      type: text
+      display_name: Indexed Synonyms
+      description: null
+      required: false
+    - name: description
+      type: text
+      display_name: Indexed Definition
+      description: null
+      required: false
+    - name: body
+      type: text
+      display_name: Indexed Body
+      description: null
+      required: false
+    keys: []
+    label: null
+    builtin: true
+glossary: []
+example_queries: []
+records:
+  Company:
+  - name: Acme
+    ceo: Alice
+    _status: superseded
+    _superseded_by:
+      keys:
+        name: Acme
+    _valid_until: '2025-01-01'
+    _value_history:
+    - at: '2026-12-20T22:19:27+00:00'
+      action: supersede
+      superseded_by:
+        keys:
+          name: Acme
+      previous_status: unverified
+      previous_values:
+        name: Acme
+        ceo: Alice
+  - name: Acme
+    ceo: Bob
+    _status: unverified
+    _valid_from: '2025-01-01'
+  - name: Gamma
+    _status: retracted
+    _valid_until: '2026-01-31'
+    _retracted_reason: duplicate
+    _value_history:
+    - at: '2026-12-20T22:19:27+00:00'
+      action: retract
+      previous_status: unverified
+      previous_values:
+        name: Gamma
+        ceo: null
+      reason: duplicate
+  Person:
+  - name: Dana
+    email: a@x.io
+    employer_id:
+      name: Acme
+    _status: unverified
+term_relations:
+- source: Revenue
+  relation: part_of
+  target: Income
+  description: Revenue adds to income.

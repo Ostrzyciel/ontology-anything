@@ -27,7 +27,7 @@
 
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use tracing::debug;
+use tracing::{debug, warn};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::ir::temporal::{self, DayMonthOrder};
@@ -249,9 +249,17 @@ fn to_display_name(snake: &str) -> String {
 
 fn pluralize_table(name: &str) -> String {
     let base = ident(name, "entity", 60);
-    if base.ends_with('s') {
+    if base.ends_with("ss") || base.ends_with('x') || base.ends_with("ch") || base.ends_with("sh") {
+        format!("{base}es")
+    } else if base.ends_with('s') {
         base
-    } else if base.ends_with('y') && !base.ends_with("ay") && !base.ends_with("ey") {
+    } else if base.len() >= 2
+        && base.ends_with('y')
+        && !matches!(
+            base.as_bytes()[base.len() - 2],
+            b'a' | b'e' | b'i' | b'o' | b'u'
+        )
+    {
         format!("{}ies", &base[..base.len() - 1])
     } else {
         format!("{base}s")
@@ -267,6 +275,35 @@ fn verified_evidence(p: &crate::ir::Provenance) -> Option<&str> {
     p.evidence.as_deref()
 }
 
+fn is_iso_calendar_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit)
+        && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+}
+
+fn observed_string_type(v: &Value, s: &str) -> &'static str {
+    if is_iso_calendar_date(s) {
+        return "date";
+    }
+    let b = s.as_bytes();
+    if b.len() > 11
+        && s.is_ascii()
+        && s == s.trim()
+        && is_iso_calendar_date(&s[..10])
+        && matches!(b[10], b'T' | b' ')
+        && !s[11..].starts_with(' ')
+        && normalize_temporal(v).is_some_and(|norm| norm.len() > 10)
+    {
+        return "datetime";
+    }
+    "text"
+}
+
 /// Snake-case column type of a property value seen without a schema definition.
 fn observed_type(values: &[&Value]) -> &'static str {
     let mut t: Option<&'static str> = None;
@@ -276,12 +313,14 @@ fn observed_type(values: &[&Value]) -> &'static str {
             Value::Bool(_) => "boolean",
             Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
             Value::Number(_) => "number",
+            Value::String(s) => observed_string_type(v, s),
             _ => "text",
         };
         t = Some(match (t, x) {
             (None, x) => x,
             (Some(a), b) if a == b => a,
             (Some("integer"), "number") | (Some("number"), "integer") => "number",
+            (Some("date"), "datetime") | (Some("datetime"), "date") => "datetime",
             _ => "text",
         });
     }
@@ -476,10 +515,28 @@ fn type_concepts(ir: &OntologyIR) -> Vec<Value> {
     out
 }
 
+/// The entity type a relation type starts from when it names one of the schema's types:
+/// `None` for a relation from any type (`*`), which has no entity Term to ride on.
+fn relation_source_owner<'a>(
+    schema: &'a crate::schema::OntologySchema,
+    rt: &crate::schema::RelationTypeDef,
+) -> Option<&'a str> {
+    let source = rt.source.trim();
+    if source == "*" {
+        return None;
+    }
+    schema
+        .entity_types
+        .iter()
+        .find(|e| e.name == source)
+        .map(|e| e.name.as_str())
+}
+
 /// The entity type whose `define_entity.ontology.constraints` carries relation rule `c`
-/// as given: a `symmetric`, `transitive` or `inverse_of` rule rides on its relation's
-/// source type (as a `foreign_key` does), so `--schema` reads it back. `None` for any other
-/// rule, or a relation whose source is any type (`*`).
+/// as given: a `symmetric`, `transitive`, `inverse_of`, `reflexive`, `irreflexive`,
+/// `asymmetric` or `property_chain` rule rides on its relation's source type (as a
+/// `foreign_key` does), so `--schema` reads it back. `None` for any other rule, or a
+/// relation whose source is any type (`*`).
 fn relation_rule_owner<'a>(
     schema: &'a crate::schema::OntologySchema,
     c: &crate::schema::SchemaConstraint,
@@ -487,7 +544,15 @@ fn relation_rule_owner<'a>(
     use crate::schema::ConstraintKind;
     if !matches!(
         ConstraintKind::parse(&c.kind),
-        Some(ConstraintKind::Symmetric | ConstraintKind::Transitive | ConstraintKind::InverseOf)
+        Some(
+            ConstraintKind::Symmetric
+                | ConstraintKind::Transitive
+                | ConstraintKind::InverseOf
+                | ConstraintKind::Reflexive
+                | ConstraintKind::Irreflexive
+                | ConstraintKind::Asymmetric
+                | ConstraintKind::PropertyChain
+        )
     ) {
         return None;
     }
@@ -495,11 +560,38 @@ fn relation_rule_owner<'a>(
         .relation_types
         .iter()
         .find(|r| r.name == c.target.trim())?;
-    schema
-        .entity_types
-        .iter()
-        .find(|e| e.name == rt.source)
-        .map(|e| e.name.as_str())
+    relation_source_owner(schema, rt)
+}
+
+/// The IRI the user declared on a relation type (not one a builtin vocabulary filled in).
+fn relation_user_iri(rt: &crate::schema::RelationTypeDef) -> Option<&str> {
+    rt.iri
+        .as_deref()
+        .filter(|_| rt.iri_source != Some(crate::schema::IriSource::Builtin))
+}
+
+/// `{kind: "relation_type", target, params}` for a relation type from a concrete entity
+/// type that declares an `iri`, `same_as`, `subclass_of` or `disjoint_with`: the store keeps
+/// the source Term's ontology constraints as given, so `--schema` puts them back on the
+/// relation type (`src/schema/aom.rs`). `None` when it declares none of them.
+fn relation_type_entry(rt: &crate::schema::RelationTypeDef) -> Option<Value> {
+    let mut params = Map::new();
+    if let Some(iri) = relation_user_iri(rt) {
+        params.insert("iri".into(), json!(iri));
+    }
+    if !rt.same_as.is_empty() {
+        params.insert("same_as".into(), json!(rt.same_as));
+    }
+    if let Some(p) = rt.subclass_of.as_deref().filter(|p| !p.trim().is_empty()) {
+        params.insert("subclass_of".into(), json!(p));
+    }
+    if !rt.disjoint_with.is_empty() {
+        params.insert("disjoint_with".into(), json!(rt.disjoint_with));
+    }
+    if params.is_empty() {
+        return None;
+    }
+    Some(json!({"kind": "relation_type", "target": rt.name, "params": params}))
 }
 
 /// One warning per kind of schema rule the store cannot keep, with its count and targets.
@@ -539,13 +631,15 @@ fn store_loss_warnings(ir: &OntologyIR) -> Vec<String> {
             .flat_map(|r| r.properties.keys().map(move |p| format!("{}.{p}", r.name)))
             .collect(),
     ));
+    // A relation type from a concrete entity type keeps these on its source Term
+    // (`kind: "relation_type"`); one from any type (`*`) has no Term to keep them on.
     let mut rel_terms: Vec<String> = Vec::new();
-    for r in &schema.relation_types {
-        if let Some(iri) = r
-            .iri
-            .as_ref()
-            .filter(|_| r.iri_source != Some(crate::schema::IriSource::Builtin))
-        {
+    for r in schema
+        .relation_types
+        .iter()
+        .filter(|r| relation_source_owner(schema, r).is_none())
+    {
+        if let Some(iri) = relation_user_iri(r) {
             rel_terms.push(format!("{} iri {iri}", r.name));
         }
         for s in &r.same_as {
@@ -554,8 +648,14 @@ fn store_loss_warnings(ir: &OntologyIR) -> Vec<String> {
         if let Some(p) = &r.subclass_of {
             rel_terms.push(format!("{} subclass_of {p}", r.name));
         }
+        for d in &r.disjoint_with {
+            rel_terms.push(format!("{} disjoint_with {d}", r.name));
+        }
     }
-    kinds.push(("relation type iri, same_as and subclass_of", rel_terms));
+    kinds.push((
+        "relation type iri, same_as, subclass_of and disjoint_with",
+        rel_terms,
+    ));
     let wildcard_sources: Vec<String> = schema
         .relation_types
         .iter()
@@ -563,6 +663,24 @@ fn store_loss_warnings(ir: &OntologyIR) -> Vec<String> {
         .map(|r| format!("{} * -> {}", r.name, r.target))
         .collect();
     kinds.push(("wildcard-source relation types", wildcard_sources));
+    // No tool in the pinned argument schemas (`tests/fixtures/aom/tool_schemas.json`) takes a
+    // saved SQL query: `define_entity` has no `sql_attributes` and no tool takes
+    // `example_queries`. They stay in `property_graph`'s `schema.saved_queries`.
+    let saved: Vec<String> = schema
+        .saved_queries
+        .iter()
+        .map(|q| match &q.term {
+            Some(t) => format!("{t}.{} ({}) {}", q.name, q.source, q.fingerprint),
+            None => format!("{} ({}) {}", q.name, q.source, q.fingerprint),
+        })
+        .collect();
+    if !saved.is_empty() {
+        warn!(
+            saved_queries = saved.len(),
+            "auto_ontology_mcp: no tool argument takes saved queries; listed in meta.warnings"
+        );
+    }
+    kinds.push(("saved queries", saved));
     kinds
         .into_iter()
         .filter(|(_, items)| !items.is_empty())
@@ -1018,19 +1136,28 @@ pub(crate) fn write(
         // A multi-column foreign key: the store keeps the Term's `ontology.constraints` as
         // given, so the key's pairs and auto-ontology-mcp's name for it travel there.
         let mut entity_constraints = entity_constraints;
-        // So do the symmetric, transitive and inverse_of rules of relations from this type.
-        let relation_rules: Vec<Value> = ir
+        // So do the rules (symmetric, transitive, inverse_of, reflexive, irreflexive,
+        // asymmetric, property_chain) and the declared iri, same_as, subclass_of and
+        // disjoint_with of relations from this type.
+        let mut relation_rules: Vec<Value> = ir
             .schema
             .constraints
             .iter()
             .filter(|c| relation_rule_owner(&ir.schema, c) == Some(type_name))
             .map(|c| constraint_json(c, true))
             .collect();
+        relation_rules.extend(
+            ir.schema
+                .relation_types
+                .iter()
+                .filter(|r| relation_source_owner(&ir.schema, r) == Some(type_name))
+                .filter_map(relation_type_entry),
+        );
         if !relation_rules.is_empty() {
             debug!(
                 entity_type = type_name,
                 rules = relation_rules.len(),
-                "relation characteristics kept in define_entity.ontology.constraints"
+                "relation rules and metadata kept in define_entity.ontology.constraints"
             );
         }
         entity_constraints.extend(relation_rules);
@@ -1537,5 +1664,115 @@ mod tests {
         let (out, linked) = version_rows(versions(), &[]);
         assert_eq!(linked, 0);
         assert!(out.iter().all(|r| r.get("_superseded_by").is_none()));
+    }
+
+    #[test]
+    fn pluralize_table_matches_auto_ontology_mcp_pitfalls_forms() {
+        for (entity, want) in [
+            ("Branch", "branches"),
+            ("Box", "boxes"),
+            ("Dish", "dishes"),
+            ("Address", "addresses"),
+            ("Class", "classes"),
+            ("Repairs", "repairs"),
+            ("Orders", "orders"),
+            ("Company", "companies"),
+            ("Copy", "copies"),
+            ("Category", "categories"),
+            ("Day", "days"),
+            ("Survey", "surveys"),
+            ("Biy", "biys"),
+            ("Deploy", "deploys"),
+            ("Guy", "guys"),
+            ("Y", "ys"),
+            ("Member", "members"),
+            ("Hold", "holds"),
+            ("Loan", "loans"),
+            ("Person", "persons"),
+            ("RegionalContract", "regional_contracts"),
+            ("직원", "entity_9fb47775s"),
+        ] {
+            assert_eq!(pluralize_table(entity), want, "{entity}");
+        }
+    }
+
+    #[test]
+    fn observed_type_infers_iso_dates_and_timestamps_only() {
+        let check = |vals: Vec<Value>| -> &'static str {
+            let refs: Vec<&Value> = vals.iter().collect();
+            observed_type(&refs)
+        };
+
+        assert_eq!(check(vec![]), "text");
+        assert_eq!(check(vec![Value::Null, Value::Null]), "text");
+
+        // Exact 10-char ISO calendar dates -> "date"
+        assert_eq!(
+            check(vec![
+                Value::Null,
+                json!("2026-03-15"),
+                json!("2024-02-29"),
+                Value::Null,
+            ]),
+            "date"
+        );
+
+        // ISO timestamps (`YYYY-MM-DD` + `T` or space + valid time) -> "datetime"
+        assert_eq!(
+            check(vec![
+                Value::Null,
+                json!("2026-03-15T09:30:00Z"),
+                json!("2026-03-16 14:05"),
+                json!("2026-03-17T08:00:00.250+09:00"),
+            ]),
+            "datetime"
+        );
+
+        // Mixed "date" and "datetime" -> "datetime"
+        assert_eq!(
+            check(vec![json!("2026-03-15"), json!("2026-03-16T09:30:00Z")]),
+            "datetime"
+        );
+        assert_eq!(
+            check(vec![
+                json!("2026-03-16 09:30:00"),
+                Value::Null,
+                json!("2026-03-15"),
+            ]),
+            "datetime"
+        );
+
+        // Partial dates, non-ISO spellings, invalid calendar dates/times, and mixed types -> "text"
+        for bad in [
+            vec![json!("2026")],
+            vec![json!("2026-03")],
+            vec![json!("2026-3-5")],
+            vec![json!("2026/03/15")],
+            vec![json!("2026.03.15")],
+            vec![json!("March 15, 2026")],
+            vec![json!("2026-02-29")],
+            vec![json!("2026-02-30")],
+            vec![json!("2026-13-01")],
+            vec![json!(" 2026-03-15")],
+            vec![json!("2026-03-15 ")],
+            vec![json!("2026-03-15T24:00:00Z")],
+            vec![json!("2026-02-29T10:00:00Z")],
+            vec![json!("2026-03-15"), json!("2026")],
+            vec![json!("2026-03-15"), json!("2026-03")],
+            vec![json!("2026-03-15"), json!("pending")],
+            vec![json!("2026-03-15"), json!(2026)],
+            vec![json!("2026-03-15T09:30:00Z"), json!("pending")],
+            vec![json!("Naru Sol")],
+        ] {
+            assert_eq!(check(bad.clone()), "text", "{bad:?}");
+        }
+
+        // Scalar numeric and boolean inference stays intact.
+        assert_eq!(check(vec![json!(1), json!(42)]), "integer");
+        assert_eq!(check(vec![json!(1), json!(2.5)]), "number");
+        assert_eq!(
+            check(vec![json!(true), Value::Null, json!(false)]),
+            "boolean"
+        );
     }
 }

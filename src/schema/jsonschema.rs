@@ -549,6 +549,7 @@ pub fn schema_from_json_schema_with_warnings(
             entity_types,
             relation_types: r.relations,
             constraints: r.constraints,
+            saved_queries: Vec::new(),
         },
         warnings,
     ))

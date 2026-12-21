@@ -1279,6 +1279,7 @@ pub fn schema_from_sql_with_warnings(text: &str) -> Result<(OntologySchema, Vec<
             entity_types,
             relation_types,
             constraints: r.constraints,
+            saved_queries: Vec::new(),
         },
         warnings,
     ))

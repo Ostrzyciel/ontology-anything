@@ -121,6 +121,7 @@ fn sample_schema() -> OntologySchema {
             separator: None,
         }],
         constraints: Vec::new(),
+        saved_queries: Vec::new(),
     }
 }
 

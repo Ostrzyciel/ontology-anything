@@ -44,7 +44,7 @@ use tracing::{debug, info, warn};
 use crate::bench::prices::PriceTable;
 use crate::error::{EngineError, Result};
 use crate::ir::identity::{normalize as norm_text, Groups};
-use crate::ir::temporal::{self, DayMonthOrder, Rejection};
+use crate::ir::temporal::{self, DayMonthOrder};
 use crate::ir::{conflict_hold, nfc_value, same_value};
 use crate::ir::{
     Entity, ExtractionMeta, FactStatus, GlossaryItem, HeldEnds, HeldFact, HeldReason, Modality,
@@ -130,12 +130,24 @@ pub fn handles(
     if options.pin_models {
         return false;
     }
+    let offline = ctx.provider.name() == crate::provider::offline::OFFLINE_PROVIDER;
+    if !offline
+        && options.read_tables_with_model
+        && options.ontology_schema.is_some()
+        && input.modality == Modality::Text
+    {
+        let text = borrow_full_text(input);
+        if structured_ext::detect_and_parse_extended(&text, &input.detected_mime).is_some()
+            || crate::schema::tree_induce::is_tree_text(&text, &input.detected_mime)
+        {
+            return true;
+        }
+    }
     if let Some(schema) = options.ontology_schema.as_ref() {
         if is_tuned_profile(schema) {
             return false;
         }
     }
-    let offline = ctx.provider.name() == crate::provider::offline::OFFLINE_PROVIDER;
     if input.modality == Modality::Text {
         let text = borrow_full_text(input);
         let has_record_table = options.ontology_schema.as_ref().is_some_and(|s| {
@@ -437,15 +449,15 @@ pub(crate) struct SchemaIndex<'a> {
     schema: &'a OntologySchema,
     entity_by_fold: HashMap<String, &'a EntityTypeDef>,
     relation_by_fold: HashMap<String, &'a RelationTypeDef>,
-    /// Values not read as a date or date-time, per type, property, kind and reason: one
-    /// `meta.warnings` line each.
-    temporal_rejects: std::sync::Mutex<TemporalRejects>,
+    /// Values not read as their declared type (a date, a date-time, a number), per type,
+    /// property, kind and reason: one `meta.warnings` line each.
+    read_rejects: std::sync::Mutex<ReadRejects>,
     /// Values read against a declared `unit`, per type, property, written unit, declared
     /// unit and whether they were held: one `meta.warnings` line each.
     unit_counts: std::sync::Mutex<units::Counts>,
 }
 
-type TemporalRejects = BTreeMap<(String, String, &'static str, Rejection), usize>;
+type ReadRejects = BTreeMap<(String, String, &'static str, &'static str), usize>;
 
 /// The unit a header or a table title gives each property's values when a value writes
 /// none of its own (`Weight (g)`, `(단위: g)`), by declared property name.
@@ -477,7 +489,7 @@ impl<'a> SchemaIndex<'a> {
             schema,
             entity_by_fold,
             relation_by_fold,
-            temporal_rejects: Default::default(),
+            read_rejects: Default::default(),
             unit_counts: Default::default(),
         }
     }
@@ -498,28 +510,30 @@ impl<'a> SchemaIndex<'a> {
         units::count_lines(std::mem::take(&mut *m))
     }
 
-    /// Counts a value of `ty.prop` that was not read as a `kind` (`date`/`datetime`).
-    fn reject_temporal(&self, ty: &str, prop: &str, kind: &'static str, why: Rejection, v: &Value) {
-        debug!(ty, property = prop, kind, reason = why.as_str(), value = %v, "value not read as a date; property dropped");
+    /// Counts a value of `ty.prop` that was not read as a `kind` (`date`, `datetime`,
+    /// `number`, `integer`) for the reason `why` (`invalid_date`, `range`, ...).
+    fn reject_read(&self, ty: &str, prop: &str, kind: &'static str, why: &'static str, v: &Value) {
+        debug!(ty, property = prop, kind, reason = why, value = %v, "value not read as its declared type; property held");
         if v.as_str().is_some_and(|s| s.trim().is_empty()) {
             return;
         }
-        if let Ok(mut m) = self.temporal_rejects.lock() {
+        if let Ok(mut m) = self.read_rejects.lock() {
             *m.entry((ty.to_string(), prop.to_string(), kind, why))
                 .or_default() += 1;
         }
     }
 
-    /// `<Type>.<property>: N value(s) not read as date (invalid_date)` lines, drained.
-    pub(crate) fn temporal_warnings(&self) -> Vec<String> {
-        let Ok(mut m) = self.temporal_rejects.lock() else {
+    /// `<Type>.<property>: N value(s) not read as date (invalid_date)` and
+    /// `... not read as number (range)` lines, drained.
+    pub(crate) fn read_warnings(&self) -> Vec<String> {
+        let Ok(mut m) = self.read_rejects.lock() else {
             return Vec::new();
         };
         std::mem::take(&mut *m)
             .into_iter()
             .map(|((ty, prop, kind, why), n)| {
-                info!(ty = %ty, property = %prop, kind, reason = why.as_str(), count = n, "values not read as a date were left out");
-                format!("{ty}.{prop}: {n} value(s) not read as {kind} ({})", why.as_str())
+                info!(ty = %ty, property = %prop, kind, reason = why, count = n, "values not read as their declared type were held");
+                format!("{ty}.{prop}: {n} value(s) not read as {kind} ({why})")
             })
             .collect()
     }
@@ -648,24 +662,121 @@ fn is_grouped(digits: &str, sep: char) -> bool {
         || (sep == ',' && first.len() <= 2 && inner.iter().all(|g| g.len() == 2))
 }
 
+/// Multiplier words written after the digits: `12k`, `1.5M`, `3bn`, `5천`, `1.5만`, `3억`,
+/// `2조`. A lone `B` is no multiplier: `4B` may be bytes as well as billions.
+const MULTIPLIERS: &[(&str, f64)] = &[
+    ("bn", 1e9),
+    ("k", 1e3),
+    ("K", 1e3),
+    ("M", 1e6),
+    ("천", 1e3),
+    ("만", 1e4),
+    ("억", 1e8),
+    ("조", 1e12),
+];
+
+/// Words that write two numbers as a range: `10~20`, `10 – 20`, `12 to 15`.
+const RANGE_MARKS: &[&str] = &["~", "〜", "～", "–", "—", "-", " to ", "부터"];
+
+/// Space-like marks a number groups its digits with: `1 200,5`.
+fn is_group_space(c: char) -> bool {
+    matches!(c, ' ' | '\u{a0}' | '\u{2009}' | '\u{202f}')
+}
+
 /// Reads a number written with either decimal mark, and tells whether its spelling proves a
 /// decimal comma (`2,5`, `1.200,50`, `1.234.567`). `decimal_comma` settles the spellings
 /// that fit both marks: `1,200` and `1.200` are 1.2 and 1200 when set, else 1200 and 1.2.
-/// `None` for what reads as a number neither way (`1,2,3`).
+/// `None` for what reads as a number neither way (`1,2,3`), and for anything but a number:
+/// see [`read_number_checked`].
 pub(crate) fn read_number(s: &str, decimal_comma: bool) -> Option<(f64, bool)> {
-    let cleaned: String = s
-        .trim()
-        .chars()
-        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+' | 'e' | 'E'))
-        .collect();
-    let (mantissa, exponent) = cleaned.split_at(cleaned.find(['e', 'E']).unwrap_or(cleaned.len()));
-    let body = mantissa.trim_start_matches(['+', '-']);
-    let sign = &mantissa[..mantissa.len() - body.len()];
-    // Punctuation after the number (`In 2024,`) is no part of it.
-    let body = body.trim_end_matches(['.', ',']);
-    if !body.contains(|c: char| c.is_ascii_digit()) {
+    read_number_checked(s, decimal_comma).ok()
+}
+
+/// [`read_number`] that tells why a value is no number: `range` (`10~20`),
+/// `ambiguous_sign` (`500 CR`, `7 DR`), `not_a_number` (`1/2`, `0x10`, `v2.1`, `4B`).
+///
+/// A whitelist: around the digits only a sign (`+`, `-`, `−`, `△`, `▲`), accounting
+/// brackets, one currency or `%` ([`crate::schema::table_rows::split_affixes`], shared with
+/// the reader of tables without a schema) and one [`MULTIPLIERS`] word may stand; within
+/// them only digits grouped by `.`, `,` or spaces, one decimal mark and an exponent. Any
+/// other character makes the value no number, so no digit is ever read out of its context.
+pub(crate) fn read_number_checked(
+    s: &str,
+    decimal_comma: bool,
+) -> std::result::Result<(f64, bool), &'static str> {
+    let a = crate::schema::table_rows::split_affixes(s);
+    let mut body = a.body;
+    let mut scale = 1.0;
+    for (word, factor) in MULTIPLIERS {
+        if let Some(rest) = body.strip_suffix(word).map(str::trim_end) {
+            if rest.ends_with(|c: char| c.is_ascii_digit()) {
+                body = rest;
+                scale = *factor;
+                break;
+            }
+        }
+    }
+    match plain_number(body, decimal_comma) {
+        Some((n, proves)) => {
+            let n = n * scale;
+            Ok((if a.negative { -n } else { n }, proves))
+        }
+        None => Err(unread_number_why(body)),
+    }
+}
+
+/// Why `body` (a value without its sign, brackets and unit) is no number.
+fn unread_number_why(body: &str) -> &'static str {
+    let lower = body.to_lowercase();
+    for mark in ["cr", "dr"] {
+        if let Some(rest) = lower.strip_suffix(mark) {
+            if plain_number(rest.trim_end(), false).is_some() {
+                return "ambiguous_sign";
+            }
+        }
+    }
+    let side = |t: &str| {
+        let a = crate::schema::table_rows::split_affixes(t);
+        plain_number(a.body, false).is_some()
+    };
+    for mark in RANGE_MARKS {
+        if let Some((from, to)) = body.split_once(mark) {
+            if side(from) && side(to) {
+                return "range";
+            }
+        }
+    }
+    "not_a_number"
+}
+
+/// Digits grouped by `.`, `,` or spaces, with one decimal mark and an optional exponent,
+/// and nothing else. A mark after the digits is punctuation (`In 2024,`).
+fn plain_number(body: &str, decimal_comma: bool) -> Option<(f64, bool)> {
+    let (mantissa, exponent) = body.split_at(body.find(['e', 'E']).unwrap_or(body.len()));
+    if !exponent.is_empty() {
+        let digits = exponent[1..]
+            .strip_prefix(['+', '-'])
+            .unwrap_or(&exponent[1..]);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let mantissa = mantissa.trim_end_matches(['.', ',']);
+    if !mantissa.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        || !mantissa.contains(|c: char| c.is_ascii_digit())
+        || !mantissa
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',') || is_group_space(c))
+    {
         return None;
     }
+    let spaced;
+    let body = if mantissa.contains(is_group_space) {
+        spaced = space_grouped(mantissa)?;
+        spaced.as_str()
+    } else {
+        mantissa
+    };
     let ungrouped = |whole: &str| whole.replace(['.', ','], "");
     let (number, proves_comma) = match (body.matches('.').count(), body.matches(',').count()) {
         (0, 0) => (body.to_string(), false),
@@ -687,8 +798,43 @@ pub(crate) fn read_number(s: &str, decimal_comma: bool) -> Option<(f64, bool)> {
             (format!("{}.{fraction}", ungrouped(whole)), comma)
         }
     };
-    let value = format!("{sign}{number}{exponent}").parse::<f64>().ok()?;
+    let value = format!("{number}{exponent}").parse::<f64>().ok()?;
     Some((value, proves_comma))
+}
+
+/// `1 200,5` -> `1200,5`: spaces only between groups of three digits, never in the
+/// fraction, so `1 2` and `10 20` are no number.
+fn space_grouped(s: &str) -> Option<String> {
+    let groups: Vec<&str> = s.split(is_group_space).collect();
+    let first = groups[0];
+    let last = groups[groups.len() - 1];
+    let digits = |g: &str| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit());
+    let last_whole = last.split(['.', ',']).next().unwrap_or("");
+    let ok = digits(first)
+        && first.len() <= 3
+        && groups[1..groups.len() - 1]
+            .iter()
+            .all(|g| digits(g) && g.len() == 3)
+        && digits(last_whole)
+        && last_whole.len() == 3;
+    ok.then(|| groups.concat())
+}
+
+/// `(number, why)` or `(integer, why)` when `v`, a value of a property declared `prop_type`,
+/// is written as text that reads as no such number: `range`, `ambiguous_sign`,
+/// `not_a_number`, or `not_integer` for an integer property's `1.5`.
+fn unread_number(prop_type: &str, v: &Value) -> Option<(&'static str, &'static str)> {
+    let kind = match prop_type.to_lowercase().as_str() {
+        "integer" | "int" => "integer",
+        "number" | "float" => "number",
+        _ => return None,
+    };
+    let why = match read_number_checked(v.as_str()?, false) {
+        Err(why) => why,
+        Ok((n, _)) if kind == "integer" && n.fract() != 0.0 => "not_integer",
+        Ok(_) => return None,
+    };
+    Some((kind, why))
 }
 
 fn parse_number(s: &str) -> Option<f64> {
@@ -898,6 +1044,30 @@ pub(crate) fn declared_unit(def: &PropertyDef) -> Option<&'static units::Unit> {
         .and_then(units::lookup)
 }
 
+/// The number of `v` (`3.5 h` -> 3.5, `3 lb` -> 3) for a number property with no unit this
+/// engine converts to (none declared, or `unit: widgets`), when `v` is no plain number but
+/// a number beside a unit this engine knows. A one-letter unit glued to the digits is left
+/// out: `4B` may be bytes as well as billions. Anything else (`10~20 h`, `3x4`) reads by the
+/// declared type alone.
+fn unconverted_measure(def: &PropertyDef, v: &Value) -> Option<f64> {
+    let numeric = matches!(
+        def.prop_type.to_lowercase().as_str(),
+        "number" | "float" | "integer" | "int"
+    );
+    let s = v.as_str()?;
+    if !numeric || read_number(s, false).is_some() {
+        return None;
+    }
+    let m = units::read_measure(s, false)?;
+    let unit = m.unit?;
+    units::lookup(unit)?;
+    if unit.chars().count() < 2 && !s.trim().contains(char::is_whitespace) {
+        return None;
+    }
+    debug!(property = ?def.unit, unit, "number read beside a unit; no conversion");
+    Some(m.value)
+}
+
 /// [`normalize_properties`] with the units a header or title gives the values (see
 /// [`ContextUnits`]). A value of a property that declares a unit is converted to it when
 /// written in another unit of the same dimension (`3 lb` -> 1.36077711 kg); a unit of
@@ -962,8 +1132,12 @@ fn normalize_properties_in(
                             continue;
                         }
                     }
+                } else if let Some(n) = unconverted_measure(def, &v) {
+                    // No unit to convert to (none declared, or one this engine does not
+                    // know): the number beside a known unit is kept as written.
+                    read = json!(n);
                 }
-                match coerce_checked(read, def) {
+                match coerce_checked(read.clone(), def) {
                     Ok(cv) => {
                         let cv = idx.snap_constraint_enum(type_name, name, cv);
                         match idx.value_check(type_name, name, &cv) {
@@ -980,16 +1154,18 @@ fn normalize_properties_in(
                         reject(name, &v, &def.prop_type, "enum", Some(allowed));
                     }
                     Err(_) => {
-                        let why = temporal_kind(&def.prop_type).and_then(|kind| {
-                            let datetime = kind == "datetime";
-                            temporal::read_value(&v, datetime, DayMonthOrder::Unknown)
-                                .err()
-                                .map(|why| (kind, why))
-                        });
+                        let why = temporal_kind(&def.prop_type)
+                            .and_then(|kind| {
+                                let datetime = kind == "datetime";
+                                temporal::read_value(&v, datetime, DayMonthOrder::Unknown)
+                                    .err()
+                                    .map(|why| (kind, why.as_str()))
+                            })
+                            .or_else(|| unread_number(&def.prop_type, &read));
                         if let Some((kind, why)) = why {
-                            idx.reject_temporal(type_name, name, kind, why, &v);
+                            idx.reject_read(type_name, name, kind, why, &v);
                         }
-                        let extra = why.map(|(_, w)| json!({ "why": w.as_str() }));
+                        let extra = why.map(|(_, w)| json!({ "why": w }));
                         reject(name, &v, &def.prop_type, "type", extra);
                     }
                 }
@@ -1003,7 +1179,7 @@ fn normalize_properties_in(
                         out.insert(k, Value::String(d));
                     }
                     Err(why) => {
-                        idx.reject_temporal(type_name, &k, "date", why, &v);
+                        idx.reject_read(type_name, &k, "date", why.as_str(), &v);
                         reject(&k, &v, "date", "type", Some(json!({ "why": why.as_str() })));
                     }
                 }
@@ -1132,7 +1308,7 @@ pub(crate) fn type_prebuilt_entities(
             });
         }
     }
-    let mut lines = idx.temporal_warnings();
+    let mut lines = idx.read_warnings();
     lines.extend(idx.unit_warnings());
     for ((ty, prop, expected, rule), n) in other {
         if rule == "unit" {
@@ -3727,7 +3903,10 @@ pub async fn extract(
     // Record tables are read without a model; only the text around them goes to one.
     let mut chunks: Vec<MultimodalChunk> = input.chunks.clone();
     let mut known: Vec<(String, String)> = Vec::new();
-    if input.modality == Modality::Text && !schema.entity_types.is_empty() {
+    if input.modality == Modality::Text
+        && !schema.entity_types.is_empty()
+        && (offline || !options.read_tables_with_model)
+    {
         if let Some(tables) = record_table::extract(
             record_table::Source::of(&ctx.filename, input),
             &source,
@@ -3900,12 +4079,14 @@ pub async fn extract(
     run.relations = rels;
     run.hold_conflicts(prop_conflicts, ctx);
     // The calibrated check runs before cardinality, so it cannot drop the one relation a
-    // cardinality clash left.
-    if input.modality == Modality::Text {
+    // cardinality clash left. Pure record tables leave no prose chunks and never call a model.
+    if input.modality == Modality::Text && !chunks.is_empty() {
         verify_relations(&mut run, &source, ctx, &mut usage).await;
     }
     run.enforce_relations(ctx, usage.ai_calls);
-    repair_required(&mut run, &source, ctx, &mut usage).await;
+    if !chunks.is_empty() {
+        repair_required(&mut run, &source, ctx, &mut usage).await;
+    }
 
     if input.modality == Modality::Text
         && (v1_prompt
@@ -4284,7 +4465,7 @@ pub async fn extract(
     } else {
         ProposedExtensions::default()
     };
-    warnings.extend(run.idx.temporal_warnings());
+    warnings.extend(run.idx.read_warnings());
     warnings.extend(run.idx.unit_warnings());
     let values_held = run.held.iter().filter(|h| h.kind == "property").count();
     if values_held > 0 {
@@ -4546,6 +4727,81 @@ mod tests {
         }
         assert!(decimal_comma_column(["1,200", "2,5", "15"]));
         assert!(!decimal_comma_column(["1,200", "1.200", "15"]));
+    }
+
+    #[test]
+    fn numbers_read_only_by_a_whitelist_and_say_why_not() {
+        for (text, want) in [
+            ("(500)", -500.0),
+            ("$(75.00)", -75.0),
+            ("(₩1,200)", -1200.0),
+            ("−500", -500.0),
+            ("-$5", -5.0),
+            ("$-5", -5.0),
+            ("+7", 7.0),
+            ("△40", -40.0),
+            ("▲500", -500.0),
+            ("12.5%", 12.5),
+            ("1,200,000원", 1_200_000.0),
+            ("USD 1,200", 1200.0),
+            ("1.5M", 1_500_000.0),
+            ("12k", 12_000.0),
+            ("3bn", 3_000_000_000.0),
+            ("1.5만", 15_000.0),
+            ("3억원", 300_000_000.0),
+            ("1\u{a0}200", 1200.0),
+            ("2e-3", 0.002),
+        ] {
+            assert_eq!(
+                read_number_checked(text, false).map(|r| r.0),
+                Ok(want),
+                "{text}"
+            );
+        }
+        for (text, why) in [
+            ("10~20", "range"),
+            ("10 – 20", "range"),
+            ("12 to 15", "range"),
+            ("10-20", "range"),
+            ("$10 - $20", "range"),
+            ("500 CR", "ambiguous_sign"),
+            ("7 DR", "ambiguous_sign"),
+            ("1/2", "not_a_number"),
+            ("3x4", "not_a_number"),
+            ("0x10", "not_a_number"),
+            ("4B", "not_a_number"),
+            ("v2.1", "not_a_number"),
+            ("1 2", "not_a_number"),
+            ("10 20", "not_a_number"),
+            ("--5", "not_a_number"),
+            ("(-5)", "not_a_number"),
+            ("1e", "not_a_number"),
+            ("inf", "not_a_number"),
+            ("k", "not_a_number"),
+            ("Order 12 of 2024", "not_a_number"),
+        ] {
+            assert_eq!(read_number_checked(text, false), Err(why), "{text}");
+        }
+        assert_eq!(
+            unread_number("integer", &json!("1.5")),
+            Some(("integer", "not_integer"))
+        );
+        assert_eq!(unread_number("number", &json!("1.5")), None);
+        let plain = prop("number", false, None);
+        for (text, want) in [
+            ("3.5 h", Some(3.5)),
+            ("3 lb", Some(3.0)),
+            ("3lb", Some(3.0)),
+            ("4B", None),
+            ("10~20 h", None),
+            ("12", None),
+        ] {
+            assert_eq!(unconverted_measure(&plain, &json!(text)), want, "{text}");
+        }
+        assert_eq!(
+            unread_number("number", &json!("10~20")),
+            Some(("number", "range"))
+        );
     }
 
     #[test]

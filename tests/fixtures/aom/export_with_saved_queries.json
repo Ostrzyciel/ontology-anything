@@ -1,0 +1,50 @@
+{
+  "format": "auto-ontology-mcp/v1",
+  "exported_at": "2026-12-21T00:00:00+00:00",
+  "datasource": {"name": "knowledge", "dialect": "sqlite", "url": "sqlite:///placeholder"},
+  "tables": [],
+  "relationships": [],
+  "terms": [
+    {
+      "name": "Order",
+      "table": "orders",
+      "status": "certified",
+      "description": "A customer order.",
+      "synonyms": [],
+      "columns": [],
+      "sql_attributes": [
+        {
+          "name": "large_orders",
+          "kind": "query",
+          "status": "certified",
+          "description": "Orders over 100.",
+          "expression": "SELECT  order_id,\n  amount\nFROM orders\nWHERE amount > 100"
+        },
+        {
+          "name": "legacy_total",
+          "kind": "query",
+          "status": "deprecated",
+          "description": "Replaced by the revenue report.",
+          "expression": "SELECT sum(amount) FROM orders"
+        }
+      ],
+      "spec": {
+        "table": "orders",
+        "keys": ["order_id"],
+        "columns": [
+          {"name": "order_id", "type": "text", "required": true},
+          {"name": "amount", "type": "integer"}
+        ]
+      }
+    }
+  ],
+  "glossary": [],
+  "example_queries": [
+    {
+      "question": "How many orders are there?",
+      "sql": "SELECT count(*) AS n FROM orders",
+      "note": null
+    }
+  ],
+  "term_relations": []
+}

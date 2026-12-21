@@ -588,12 +588,13 @@ impl OntologyEngine {
                 return Err(EngineError::UnprocessableEntity(e));
             }
         }
-        // Tables and nested documents read without a schema are read without a model,
-        // whatever the provider (deterministic first), unless the request asks for the model
+        // Tables and nested documents are read without a model, whatever the provider
+        // (deterministic first), unless the request asks for the model
         // (`read_tables_with_model`) or names a plugin strategy, which reads its own input.
         // Offline, a document's tables are also carved out of its prose first, as the CLI's
         // check does; online, prose beside a table still goes to the model.
         let offline = provider.name() == crate::provider::offline::OFFLINE_PROVIDER;
+        let is_builtin = self.strategies.read().unwrap().is_builtin(strategy.name());
         let mut parts = parts;
         let carve = options.ontology_schema.is_none()
             && options.schema_mode == crate::schema::SchemaMode::Auto
@@ -603,13 +604,62 @@ impl OntologyEngine {
             crate::schema::doc_tables::carve_tables(&mut parts, &filename);
             skip_offline_prose(&mut parts, &filename);
         }
+        // With a schema, nested documents (JSON, YAML, TOML, XML) are read as a tree
+        // without a model and fitted to the schema (`strict` holds what does not fit,
+        // `hybrid` proposes it), while flat table parts stay on `record_table` so header
+        // aliases, junction tables, unit conversion and property holds keep working.
+        if options.ontology_schema.is_some()
+            && (offline || !options.read_tables_with_model)
+            && is_builtin
+            && parts.iter().any(crate::schema::tree_induce::is_nested_part)
+        {
+            stages.induce(|| {
+                for p in &mut parts {
+                    if crate::schema::tree_induce::is_nested_part(p) {
+                        crate::schema::tree_induce::induce_part(p, &filename);
+                    }
+                }
+            });
+            if parts.iter().all(|p| p.prebuilt.is_some()) {
+                let provider: Arc<dyn ModelProvider> = if offline {
+                    info!(
+                        file = %filename,
+                        "offline: nested document read without a model and fitted to the schema"
+                    );
+                    provider
+                } else {
+                    info!(
+                        file = %filename,
+                        provider = provider.name(),
+                        "deterministic-first: nested document read without a model and fitted to the schema"
+                    );
+                    Arc::new(crate::provider::offline::OfflineProvider)
+                };
+                return self
+                    .run_parts(
+                        parts,
+                        options,
+                        provider,
+                        strategy,
+                        verifier,
+                        filename,
+                        content_hash,
+                        cache_key,
+                        stages,
+                    )
+                    .await;
+            }
+            info!(
+                file = %filename,
+                provider = provider.name(),
+                "nested document part(s) read without a model; remaining parts continue through the pipeline"
+            );
+        }
         let tables = options.ontology_schema.is_none()
             && options.schema_mode == crate::schema::SchemaMode::Auto
             && crate::schema::table_induce::table_only(&parts);
-        let deterministic_first = tables
-            && !offline
-            && !options.read_tables_with_model
-            && self.strategies.read().unwrap().is_builtin(strategy.name());
+        let deterministic_first =
+            tables && !offline && !options.read_tables_with_model && is_builtin;
         if tables && (offline || deterministic_first) {
             let provider: Arc<dyn ModelProvider> = if deterministic_first {
                 info!(
@@ -642,31 +692,29 @@ impl OntologyEngine {
         if tables {
             info!(file = %filename, provider = provider.name(), "read_tables_with_model: table input sent to the model");
         }
-        // Offline with a schema: nested documents (JSON, YAML, TOML, XML) are read as a
-        // tree without a model and fitted to the schema (`strict` holds what does not fit,
-        // `hybrid` proposes it), as tables and code already are.
+        // Online `auto` mode without a schema on a multi-part input (archive, merged folder
+        // or e-mail with attachments) that mixes prose with tables or nested documents:
+        // induce the structured parts first (linking foreign keys across table files) and
+        // send only the remaining prose and media parts to the model.
         if !tables
-            && options.ontology_schema.is_some()
-            && offline
-            && parts.iter().any(crate::schema::tree_induce::is_nested_part)
-            && crate::schema::table_induce::table_only(&parts)
+            && !offline
+            && options.ontology_schema.is_none()
+            && options.schema_mode == crate::schema::SchemaMode::Auto
+            && parts.len() > 1
+            && !options.read_tables_with_model
+            && is_builtin
+            && parts.iter().any(|p| {
+                crate::schema::table_induce::is_table_part(p)
+                    || crate::schema::tree_induce::is_tree_part(p)
+            })
         {
-            info!(file = %filename, "offline: nested document read without a model and fitted to the schema");
+            info!(
+                file = %filename,
+                provider = provider.name(),
+                "deterministic-first: structured parts of multi-part input read without a model"
+            );
             stages
                 .induce(|| crate::schema::table_induce::induce_parts(&mut parts, &filename, None));
-            return self
-                .run_parts(
-                    parts,
-                    options,
-                    provider,
-                    strategy,
-                    verifier,
-                    filename,
-                    content_hash,
-                    cache_key,
-                    stages,
-                )
-                .await;
         }
         let backup = tables.then(|| parts.clone());
         let res = self

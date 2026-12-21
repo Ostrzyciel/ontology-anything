@@ -350,7 +350,7 @@ fn fill_binary_checked(
         info!(relation = %rt.name, values = filled, held = held.len(), "relation properties read and typed from their table rows");
         forget_unmatched(ir, table, read.columns());
         ir.meta.warnings.extend(idx.unit_warnings());
-        ir.meta.warnings.extend(idx.temporal_warnings());
+        ir.meta.warnings.extend(idx.read_warnings());
     }
     ir.held.append(&mut held);
     counts.filled += filled;

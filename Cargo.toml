@@ -67,6 +67,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+# SHA-256 fingerprints of saved SQL queries, as auto-ontology-mcp computes them (AOM-299).
 # SHA-256 of a file fetched from ohi.dev, checked against its release (already in the tree).
 sha2 = "0.10"
 strsim = "0.11"

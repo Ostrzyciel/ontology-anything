@@ -560,6 +560,29 @@ fn read_aom(ir: &OntologyIR, v: &Value, f: &mut Facts) {
             f.links.insert((false, n.to_string(), p.to_string()));
         }
     }
+    // A relation type's `subclass_of` rides on its source Term as a `relation_type` entry
+    // of `define_entity.ontology.constraints`.
+    for t in v
+        .get("entities")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for c in t
+            .pointer("/ontology/constraints")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.get("kind").and_then(Value::as_str) == Some("relation_type"))
+        {
+            if let (Some(n), Some(p)) = (
+                c.get("target").and_then(Value::as_str),
+                c.pointer("/params/subclass_of").and_then(Value::as_str),
+            ) {
+                f.links.insert((true, n.to_string(), p.to_string()));
+            }
+        }
+    }
     for rt in &ir.schema.relation_types {
         let Some(p) = &rt.subclass_of else { continue };
         let term = format!("{} subclass_of {p}", rt.name);
@@ -1517,6 +1540,20 @@ pub fn compute_loss_report(ir: &OntologyIR, format: OutputFormat, output: &Value
     // `property_chain` (`owl:propertyChainAxiom`), `asymmetric` (`owl:AsymmetricProperty`),
     // `symmetric`, `transitive` and `inverse_of` (`owl:SymmetricProperty`,
     // `owl:TransitiveProperty`, `owl:inverseOf`).
+    // `auto_ontology_mcp` keeps the rules and `disjoint_with` of a relation type from a
+    // concrete entity type on that type's Term, and has no Term for one from any type (`*`):
+    // only those are lost, whatever the output's text holds.
+    let aom = format == OutputFormat::AutoOntologyMcp;
+    let from_any_type = |name: &str| {
+        ir.schema
+            .relation_types
+            .iter()
+            .find(|r| r.name == name.trim())
+            .is_some_and(|r| {
+                let src = r.source.trim();
+                src == "*" || !ir.schema.entity_types.iter().any(|e| e.name == src)
+            })
+    };
     let constraint_count = |kind: ConstraintKind| {
         ir.schema
             .constraints
@@ -1596,8 +1633,60 @@ pub fn compute_loss_report(ir: &OntologyIR, format: OutputFormat, output: &Value
             "the column pairs of multi-column foreign keys",
         ),
     ];
+    let lost_from_any_type = |feature: &str| -> Option<usize> {
+        let kind = match feature {
+            "property_disjoint_with" => {
+                return Some(
+                    ir.schema
+                        .relation_types
+                        .iter()
+                        .filter(|r| !r.disjoint_with.is_empty() && from_any_type(&r.name))
+                        .count(),
+                )
+            }
+            "property_chain" => ConstraintKind::PropertyChain,
+            "asymmetric" => ConstraintKind::Asymmetric,
+            "reflexive" => ConstraintKind::Reflexive,
+            "symmetric" => ConstraintKind::Symmetric,
+            "transitive" => ConstraintKind::Transitive,
+            _ => return None,
+        };
+        Some(
+            ir.schema
+                .constraints
+                .iter()
+                .filter(|c| ConstraintKind::parse(&c.kind) == Some(kind))
+                .filter(|c| from_any_type(&c.target))
+                .count(),
+        )
+    };
+    let mut aom_rules: Vec<(&str, usize, usize, &str)> = Vec::new();
     for (feature, count, marks, axiom) in relation_rules {
-        rule(feature, count, &marks, axiom);
+        match lost_from_any_type(feature).filter(|_| aom && count > 0) {
+            Some(lost) => aom_rules.push((feature, count, lost, axiom)),
+            None => rule(feature, count, &marks, axiom),
+        }
+    }
+    for (feature, count, lost, axiom) in aom_rules {
+        tracing::debug!(
+            format = fmt,
+            feature,
+            count,
+            lost,
+            "loss report: relation rule on a source Term"
+        );
+        if lost == 0 {
+            preserved.push(feature.into());
+        } else {
+            losses.push(LossItem {
+                feature: feature.into(),
+                count: lost,
+                severity: "warning".into(),
+                reason: format!(
+                    "{fmt} format carries {axiom} only for relation types from a concrete entity type: {lost} of {count} are on relation types from any type (*)"
+                ),
+            });
+        }
     }
 
     // Check held facts preservation

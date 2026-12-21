@@ -817,6 +817,98 @@ fn stable_order_same_input_writes_the_same_entities_and_relations() {
     }
 }
 
+/// Meta Ontology Lean (MOL-161, `kernel_isolation_multiline_filename`) keeps a closed-world
+/// header comment on one line whatever the `property_graph.json` file name holds, and
+/// reuses its whole baseline when a re-extracted graph is unchanged. A merged folder whose
+/// subpath holds a newline, `/-` and `-/` must write the same `property_graph` bytes on
+/// every run (all but `meta.elapsed_ms`), and every Turtle `#` and Mermaid `%%` comment that
+/// names that path or a schema rule must stay one line.
+#[cfg(unix)]
+#[test]
+fn multiline_subpath_keeps_property_graph_bytes_and_one_line_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("in/line one\nINJECTED/-draft-/x -/ y");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::copy(
+        format!("{}/{DIR}/team.csv", env!("CARGO_MANIFEST_DIR")),
+        sub.join("team\r\nINJECTED.csv"),
+    )
+    .unwrap();
+    let mut schema = std::fs::read_to_string(format!(
+        "{}/{DIR}/team.schema.yaml",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    // A pattern XPath regex does not read, so the Turtle output writes its `#` comment.
+    schema.push_str(
+        "  - { kind: pattern, target: Team.name, params: { pattern: \"^\\\\p{Lu}.*$\" } }\n",
+    );
+    let schema_path = dir.path().join("team.schema.yaml");
+    std::fs::write(&schema_path, schema).unwrap();
+    let input = dir.path().join("in");
+    let run = |format: &str| {
+        extract_raw(&[
+            input.to_str().unwrap(),
+            "--merge",
+            "--schema",
+            schema_path.to_str().unwrap(),
+            "-f",
+            format,
+        ])
+    };
+
+    let (a, b) = (run("property_graph"), run("property_graph"));
+    let (ta, tb) = (top_level(&a), top_level(&b));
+    for key in ["entities", "relations", "schema", "held"] {
+        assert_eq!(ta.get(key), tb.get(key), "{key} differ between two runs");
+    }
+    let keys: Vec<&String> = ta.keys().collect();
+    assert_eq!(keys, tb.keys().collect::<Vec<_>>(), "top-level key order");
+    let without_elapsed = |raw: &[u8]| {
+        let mut v: Value = serde_json::from_slice(raw).unwrap();
+        v["meta"].as_object_mut().unwrap().remove("elapsed_ms");
+        v
+    };
+    assert_eq!(without_elapsed(&a), without_elapsed(&b));
+    let graph: Value = serde_json::from_slice(&a).unwrap();
+    assert!(arr(&graph, "entities").len() > 2, "no entities read");
+    assert!(
+        graph["entities"]
+            .to_string()
+            .contains("line one\\nINJECTED/-draft-/x -/ y"),
+        "the facts name the file by its subpath: {}",
+        graph["entities"]
+    );
+
+    for (format, mark) in [("turtle", "#"), ("mermaid", "%%")] {
+        let text = String::from_utf8(run(format)).unwrap();
+        // A broken comment would start a line with the text after the newline.
+        for line in text.lines() {
+            assert!(
+                !line.trim_start().starts_with("INJECTED") && !line.trim_start().starts_with("/-"),
+                "{format}: a comment broke onto its own line: {line:?}"
+            );
+        }
+        let comments: Vec<&str> = text.lines().filter(|l| l.starts_with(mark)).collect();
+        assert!(comments.len() > 1, "{format}: {text}");
+        if format == "mermaid" {
+            assert!(
+                comments
+                    .iter()
+                    .any(|c| c.contains("line one INJECTED/-draft-/x -/ y/team  INJECTED.csv")),
+                "{comments:#?}"
+            );
+        } else {
+            assert!(
+                comments
+                    .iter()
+                    .any(|c| c.starts_with("# sh:pattern on Team.name uses ")),
+                "{comments:#?}"
+            );
+        }
+    }
+}
+
 /// A `property_graph` document as Meta Ontology Lean's closed-world reader takes it
 /// (`oaClosedWorld` in `MetaOntology/Read/Shacl.lean` at 918be7a): its facts, its
 /// shapes and the breaks they find. Written from that reader's behaviour, not its code.

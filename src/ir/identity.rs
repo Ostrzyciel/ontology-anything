@@ -367,6 +367,7 @@ mod tests {
                 target: "Product.name".into(),
                 params: Value::Null,
             }],
+            saved_queries: Vec::new(),
         };
         let entities = [
             make_entity("p1", "Product", &[("name", "Acme Widget")], &["AW"]),
@@ -399,6 +400,7 @@ mod tests {
             }],
             relation_types: vec![],
             constraints: vec![],
+            saved_queries: Vec::new(),
         };
         let entities = [
             make_entity(
@@ -470,6 +472,7 @@ mod tests {
                 target: "Employee.email".into(),
                 params: Value::Null,
             }],
+            saved_queries: Vec::new(),
         };
         let make_part = |entities: Vec<Entity>| OntologyIR {
             schema: schema.clone(),

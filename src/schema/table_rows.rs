@@ -205,34 +205,77 @@ fn strip_unit(s: &str) -> (&str, Option<&'static str>) {
     (s, None)
 }
 
-/// Reads `1,200,000`, `$1,234.56`, `-$5`, `₩1,200,000`, `1,200,000원`, `USD 1,200`,
-/// `12.5%` (12.5), `(20)` (-20) and, with `decimal_comma`, `1.234,5`. `None` for anything
-/// else, such as a date, an identifier with a leading zero or text.
-pub fn read_written(v: &str, decimal_comma: bool) -> Option<Written> {
+/// A number as written, split from what stands around its digits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Affixed<'a> {
+    /// What is left between the marks: digits, or whatever else the value holds.
+    pub body: &'a str,
+    pub negative: bool,
+    /// Accounting brackets: `(500)`.
+    pub bracketed: bool,
+    pub unit: Option<&'static str>,
+}
+
+/// Peels a sign (`+`, `-`, `−`, and `△`/`▲`, the negative marks of Korean and Japanese
+/// accounts), accounting brackets and one currency or `%` of [`UNITS`] off `v`, in any
+/// order (`-$5`, `$-5`, `$(75.00)`, `(₩500)`). One of each at most: a second sign or
+/// bracket stays in the body, so `(-5)` and `--5` read as no number. Both readers of a
+/// number cell, with and without a schema, share it, so they agree on `(500)` and `−500`.
+pub(crate) fn split_affixes(v: &str) -> Affixed<'_> {
     let mut s = v.trim();
-    let mut negative = false;
-    let mut formatted = false;
-    if let Some(inner) = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
-        s = inner.trim();
-        negative = true;
-        formatted = true;
-    }
-    let sign = |s: &mut &str, negative: &mut bool| {
-        if let Some(r) = s.strip_prefix('-').or_else(|| s.strip_prefix('−')) {
-            *s = r.trim_start();
-            *negative = !*negative;
-        } else if let Some(r) = s.strip_prefix('+') {
-            *s = r.trim_start();
+    let (mut negative, mut bracketed, mut signed) = (false, false, false);
+    let mut unit = None;
+    loop {
+        if !bracketed && !signed {
+            if let Some(inner) = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+                s = inner.trim();
+                bracketed = true;
+                negative = true;
+                continue;
+            }
         }
-    };
-    sign(&mut s, &mut negative);
-    let (rest, unit) = strip_unit(s);
-    s = rest;
-    if unit.is_some() {
-        formatted = true;
-        // `$-5` as well as `-$5`.
-        sign(&mut s, &mut negative);
+        if !signed && !bracketed {
+            if let Some(r) = s.strip_prefix(['-', '−', '△', '▲']) {
+                s = r.trim_start();
+                signed = true;
+                negative = true;
+                continue;
+            }
+            if let Some(r) = s.strip_prefix('+') {
+                s = r.trim_start();
+                signed = true;
+                continue;
+            }
+        }
+        if unit.is_none() {
+            let (rest, u) = strip_unit(s);
+            if u.is_some() {
+                s = rest;
+                unit = u;
+                continue;
+            }
+        }
+        break;
     }
+    Affixed {
+        body: s,
+        negative,
+        bracketed,
+        unit,
+    }
+}
+
+/// Reads `1,200,000`, `$1,234.56`, `-$5`, `₩1,200,000`, `1,200,000원`, `USD 1,200`,
+/// `12.5%` (12.5), `(20)` and `△20` (-20) and, with `decimal_comma`, `1.234,5`. `None`
+/// for anything else, such as a date, an identifier with a leading zero or text.
+pub fn read_written(v: &str, decimal_comma: bool) -> Option<Written> {
+    let Affixed {
+        body: s,
+        negative,
+        bracketed,
+        unit,
+    } = split_affixes(v);
+    let mut formatted = bracketed || unit.is_some();
     let digits_start = s
         .chars()
         .next()

@@ -493,6 +493,7 @@ fn media_schema(prebuilt: &Prebuilt) -> OntologySchema {
         entity_types,
         relation_types,
         constraints: Vec::new(),
+        saved_queries: Vec::new(),
     }
 }
 

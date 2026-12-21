@@ -360,3 +360,133 @@ async fn output_without_a_schema_is_unchanged() {
         assert_eq!(relations, want["relations"], "{name}");
     }
 }
+
+#[tokio::test]
+async fn zip_with_nested_json_and_aliased_csv_reads_each_via_its_deterministic_path() {
+    use ontology_engine::provider::mock::MockModelProvider;
+    use ontology_engine::schema::OntologySchema;
+    use std::io::Write as _;
+    use std::sync::atomic::Ordering;
+
+    let schema: OntologySchema = serde_yaml::from_str(
+        r#"
+entity_types:
+  - name: Customer
+    keys: [email]
+    properties:
+      email: { type: string, required: true }
+      name: { type: string }
+  - name: Order
+    keys: [order_no]
+    properties:
+      order_no: { type: string, required: true, aliases: [Invoice No] }
+      total: { type: number, aliases: [Amount] }
+      placed_on: { type: date, aliases: [Order Date] }
+relation_types:
+  - { name: PLACED_BY, source: Order, target: Customer, cardinality: many_to_one }
+"#,
+    )
+    .unwrap();
+
+    let nested = fixture("nested.json");
+    let csv = "Invoice No,Amount,Order Date,Customer\n\
+               O-3,\"$19.25\",2026-01-12,a@x.com\n\
+               O-4,not_a_number,2026-01-15,a@x.com\n";
+
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("nested.json", opts).unwrap();
+        zw.write_all(nested.as_bytes()).unwrap();
+        zw.start_file("orders.csv", opts).unwrap();
+        zw.write_all(csv.as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+    let zip_bytes = buf.into_inner();
+
+    for mode in [SchemaMode::Strict, SchemaMode::Hybrid] {
+        let engine = Arc::new(OntologyEngine::new(EngineConfig::default()).unwrap());
+        let mock = MockModelProvider::new("mock");
+        let calls = mock.call_counter();
+        engine.register_provider(Arc::new(mock), true);
+
+        let doc: Value = engine
+            .extract_sync(
+                &zip_bytes,
+                "bundle.zip".to_string(),
+                Some("application/zip".to_string()),
+                ExtractionOptions {
+                    schema_mode: mode,
+                    output_format: OutputFormat::PropertyGraph,
+                    ontology_schema: Some(schema.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let label = format!("bundle.zip {mode:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "{label}: model was called");
+        assert_eq!(doc["meta"]["ai_calls"], 0, "{label}: {}", doc["meta"]);
+        assert_eq!(
+            doc["meta"]["route"], "deterministic",
+            "{label}: {}",
+            doc["meta"]
+        );
+
+        // Customer Ann from nested.json and Customer reference a@x.com from orders.csv merge into one.
+        assert_eq!(of_type(&doc, "Customer").len(), 1, "{label}: {doc:#}");
+        assert_placed_by_ann(&doc, &["O-1", "O-2", "O-3", "O-4"], &label);
+
+        // nested.json went through tree_induce: JSON Pointer provenance and invalid date held.
+        let o1 = order(&doc, "O-1");
+        assert_eq!(o1["properties"]["total"], 12.5, "{label}");
+        assert!(
+            o1["provenance"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["file"] == "nested.json"
+                    && p["pointer"]
+                        .as_str()
+                        .is_some_and(|ptr| ptr.starts_with("/customers/0/orders/0"))),
+            "{label}: {o1:#}"
+        );
+
+        // orders.csv went through record_table: header aliases matched, currency parsed, bad number held.
+        let o3 = order(&doc, "O-3");
+        assert_eq!(o3["properties"]["total"], 19.25, "{label}");
+        assert_eq!(o3["properties"]["placed_on"], "2026-01-12", "{label}");
+        assert!(
+            o3["provenance"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["file"] == "orders.csv"
+                    && p["char_start"].is_u64()
+                    && p["evidence"]
+                        .as_str()
+                        .is_some_and(|ev| ev.contains("\"$19.25\""))),
+            "{label}: {o3:#}"
+        );
+        let o4 = order(&doc, "O-4");
+        assert!(o4["properties"].get("total").is_none(), "{label}: {o4:#}");
+
+        let held_props = held(&doc);
+        assert!(
+            held_props
+                .iter()
+                .any(|h| h["detail"]["property"] == "placed_on"
+                    && h["detail"]["value"] == "2026-02-30"
+                    && h["provenance"]["file"] == "nested.json"),
+            "{label}: {held_props:#?}"
+        );
+        assert!(
+            held_props.iter().any(|h| h["detail"]["property"] == "total"
+                && h["detail"]["value"] == "not_a_number"
+                && h["provenance"]["file"] == "orders.csv"),
+            "{label}: {held_props:#?}"
+        );
+    }
+}

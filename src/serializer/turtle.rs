@@ -861,11 +861,13 @@ fn write_shapes(
                                 syntax = %unread.join(", "),
                                 "SHACL: sh:pattern uses syntax outside XPath regex; Meta Ontology Lean will not read it"
                             );
+                            // One line whatever the schema names hold (as `mermaid::comment`
+                            // and Meta Ontology Lean's `cwCommentText`, MOL-161).
                             comments.push(format!(
                                 "# sh:pattern on {}.{} uses {}, which XPath regex (Meta Ontology Lean) does not read",
-                                s.entity_type,
-                                s.path,
-                                unread.join(", ")
+                                one_line(&s.entity_type),
+                                one_line(&s.path),
+                                one_line(&unread.join(", "))
                             ));
                         }
                     }
@@ -911,6 +913,11 @@ fn write_shapes(
         property_shapes = shapes.len(),
         "SHACL shapes written"
     );
+}
+
+/// `text` with each `\r` and `\n` as a space, so a `#` comment stays on its line.
+fn one_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
 }
 
 #[cfg(test)]
@@ -1405,5 +1412,38 @@ pub(crate) mod tests {
         assert_eq!(report.provenance_locators.kept, 5, "{report:?}");
         assert_eq!(report.provenance_evidence.kept, 4, "{report:?}");
         assert!(report.lossless, "{report:?}");
+    }
+
+    #[test]
+    fn pattern_comment_stays_on_one_line_for_multiline_schema_names() {
+        let ty = "Doc\n/-x-/\r\nINJECTED";
+        let schema: OntologySchema = serde_json::from_value(json!({
+            "entity_types": [{
+                "name": ty,
+                "properties": {"code\nINJECTED": {"type": "string"}}
+            }],
+            "relation_types": [],
+            "constraints": [{
+                "kind": "pattern",
+                "target": format!("{ty}.code\nINJECTED"),
+                "params": {"pattern": "^\\p{Lu}+$"}
+            }]
+        }))
+        .unwrap();
+        let mut ir = kin_ir();
+        ir.schema = schema;
+        let ttl = serialize(&ir, DEFAULT_BASE_IRI);
+        let comment = ttl
+            .lines()
+            .find(|l| l.starts_with("# sh:pattern on "))
+            .unwrap_or_else(|| panic!("no sh:pattern comment:\n{ttl}"));
+        assert_eq!(
+            comment,
+            "# sh:pattern on Doc /-x-/  INJECTED.code INJECTED uses \\p{..}, which XPath regex (Meta Ontology Lean) does not read"
+        );
+        assert!(
+            !ttl.lines().any(|l| l.trim_start().starts_with("INJECTED")),
+            "{ttl}"
+        );
     }
 }

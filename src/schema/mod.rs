@@ -517,9 +517,9 @@ pub struct ExtractionOptions {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reject_damaged: bool,
     /// Send a table or a nested document (CSV, TSV, spreadsheets, JSON arrays, nested
-    /// JSON, YAML, TOML, XML) read without a schema to the model. Off by default: such
-    /// input is read without a model, whatever the provider, in a few milliseconds with
-    /// line, cell and JSON Pointer sources.
+    /// JSON, YAML, TOML, XML) to the model. Off by default: such input is read without a
+    /// model, with or without a schema and whatever the provider, in a few milliseconds
+    /// with line, cell, JSON Pointer and XML path sources.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_tables_with_model: bool,
     /// The user's Obsidian vault folder. A Markdown note named by its path in the vault
@@ -928,6 +928,37 @@ pub struct OntologySchema {
     pub relation_types: Vec<RelationTypeDef>,
     #[serde(default)]
     pub constraints: Vec<SchemaConstraint>,
+    /// Saved SQL queries an auto-ontology-mcp export holds (its `example_queries` with
+    /// `sql`, and the `kind: "query"` SQL attributes of its Terms that are not deprecated).
+    /// Written as `schema.saved_queries` only when there is one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_queries: Vec<SavedQuery>,
+}
+
+/// One saved SQL query: `source` is `example_query` or `sql_attribute`, `term` the Term an
+/// SQL attribute belongs to, and `fingerprint` the [`sql_fingerprint`] of `sql`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SavedQuery {
+    pub name: String,
+    pub sql: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term: Option<String>,
+    pub fingerprint: String,
+}
+
+/// SHA-256 (lowercase hex) of `sql` with every run of whitespace collapsed to one space and
+/// the ends trimmed. auto-ontology-mcp (AOM-299) hashes the sqlglot-normalized form of SQL
+/// that parses and falls back to this same whitespace-collapsed text only when it does not
+/// parse, so the two fingerprints match only for that fallback.
+pub fn sql_fingerprint(sql: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let basis = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    Sha256::digest(basis.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Read through [`EntityTypeDefIn`], which rejects unknown keys but accepts the
@@ -2586,7 +2617,12 @@ pub fn is_valid_property_type(t: &str) -> bool {
 }
 
 /// Keys each level of a schema accepts.
-const SCHEMA_KEYS: &[&str] = &["entity_types", "relation_types", "constraints"];
+const SCHEMA_KEYS: &[&str] = &[
+    "entity_types",
+    "relation_types",
+    "constraints",
+    "saved_queries",
+];
 const ENTITY_KEYS: &[&str] = &[
     "name",
     "description",

@@ -427,6 +427,7 @@ mod tests {
                 separator: None,
             }],
             constraints: vec![],
+            saved_queries: Vec::new(),
         }
     }
 

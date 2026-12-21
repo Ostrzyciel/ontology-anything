@@ -257,9 +257,9 @@ struct ExtractArgs {
     /// video give what their EXIF, ID3, Vorbis, MP4 or MOV tags say (when, where, with what, by whom)
     #[arg(long)]
     offline: bool,
-    /// Send tables and nested documents read without a schema (CSV, spreadsheets, JSON,
-    /// YAML, TOML, XML) to the model. Without it they are read without a model, whatever
-    /// the provider, with line, cell and JSON Pointer sources
+    /// Send tables and nested documents (CSV, spreadsheets, JSON, YAML, TOML, XML) to
+    /// the model. Without it they are read without a model, whatever the provider, with
+    /// line, cell, JSON Pointer and XML path sources
     #[arg(long, conflicts_with = "offline")]
     read_tables_with_model: bool,
     /// Leave every position out of photo, audio and video metadata: no GPS coordinates,
@@ -2256,12 +2256,26 @@ async fn extract_dir_merged(
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                #[allow(unused_mut)]
+                let mut file_options = options.clone();
+                #[cfg(feature = "documents")]
+                if user_schema.is_none()
+                    && !args.read_tables_with_model
+                    && engine
+                        .strategies
+                        .read()
+                        .unwrap()
+                        .is_builtin(&file_options.extraction_strategy)
+                    && cli::deterministic_structured_file(&data, Some(&content_type), Some(&name))
+                {
+                    file_options.ontology_schema = None;
+                }
                 extract_one(
                     engine,
                     bytes::Bytes::from(data),
                     name,
                     Some(content_type),
-                    options.clone(),
+                    file_options,
                     args,
                     None,
                 )

@@ -1060,12 +1060,12 @@ fn store_loss_warnings_name_each_kind_with_its_count() {
     let ws = warnings(&out);
     let card = warning(&ws, "cardinality (3)");
     assert!(card.contains("MANAGES one_to_one"), "{card}");
-    // `unique Product.name` is now preserved in `define_entity.columns[].constraints`;
-    // only relation-targeted constraints like `irreflexive MANAGES` remain warned.
-    let cons = warning(&ws, "constraints (1)");
+    // `unique Product.name` is kept in `define_entity.columns[].constraints` and
+    // `irreflexive MANAGES` (from Employee) on the Employee Term, so no constraint is lost.
     assert!(
-        cons.contains("irreflexive MANAGES") && !cons.contains("unique Product.name"),
-        "{cons}"
+        !ws.iter()
+            .any(|w| w.contains("the store keeps no constraints")),
+        "{ws:#?}"
     );
 
     // A schema with nothing the store loses adds no warning.
@@ -2156,6 +2156,7 @@ fn trilogy_audit_rules_pattern() {
             target: "Customer.email".to_string(),
             params: json!({"pattern": "^[^@]+@[^@]+$"}),
         }],
+        saved_queries: Vec::new(),
     };
     schema.validate().unwrap();
 
@@ -2456,6 +2457,7 @@ fn rust_unicode_pattern_constraints_serialize_and_roundtrip() {
         }],
         relation_types: vec![],
         constraints,
+        saved_queries: Vec::new(),
     };
     schema.validate().unwrap();
 
@@ -2699,6 +2701,7 @@ fn blank_glossary_and_empty_relation_targets_are_filtered_to_pass_contract() {
             separator: None,
         }],
         constraints: vec![],
+        saved_queries: Vec::new(),
     };
 
     let mut p_props = BTreeMap::new();
@@ -2902,6 +2905,7 @@ fn wildcard_target_relation_roundtrips_and_wildcard_source_warns() {
             },
         ],
         constraints: vec![],
+        saved_queries: Vec::new(),
     };
     schema.validate().unwrap();
 
@@ -2992,6 +2996,7 @@ fn empty_passages_source_fallback_uri_only_and_concept_bodies_pass_contract() {
         }],
         relation_types: vec![],
         constraints: vec![],
+        saved_queries: Vec::new(),
     };
 
     let mut ent_props = BTreeMap::new();
@@ -3126,6 +3131,7 @@ fn on_conflict_policies_and_create_missing_refs_pass_aom_schemas() {
         }],
         relation_types: vec![],
         constraints: vec![],
+        saved_queries: Vec::new(),
     };
     let mut ent_props = BTreeMap::new();
     ent_props.insert("name".into(), json!("Alice"));
@@ -3292,6 +3298,67 @@ fn an_obsidian_note_is_a_note_source_with_its_vault_path() {
     assert_eq!(without["meta"]["contract_version"], "1.6");
 }
 
+/// Auto Ontology MCP v0.9.0 (AOM-278) truncates `search_text` passage hits above 600
+/// characters and reopens the full stored passage through `get_source(source, passage_ref)`.
+/// `ontology-anything` must emit the complete verbatim section text (up to
+/// `MAX_PASSAGE_CHARS` = 5,000), heading and `lines A-B` locator without cutting at 600
+/// characters, and the emitted `passages` must pass `save_passages` in `tool_schemas.json`.
+#[test]
+fn markdown_passage_over_600_chars_keeps_full_text_heading_and_line_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("Manual.md");
+    let expected_long = "\
+Step 1: verify the primary telemetry feed in [[Runbook]] before paging the on-call engineer.\n\
+Step 2: capture the failing request identifier, timestamp, payload digest, and retry counter.\n\
+Step 3: compare the recorded schema fingerprint against the active store snapshot first.\n\
+Step 4: isolate the affected queue partition and pause background replay jobs safely.\n\
+Step 5: record the incident timeline, affected endpoints, and customer impact summary.\n\
+Step 6: inspect cross-region replication lag and verify every pending frame stays intact.\n\
+Step 7: confirm recovery across three consecutive health probes before closing the ticket.\n\
+Step 8: archive the signed diagnostic bundle and attach the post-incident audit reference.";
+    let char_count = expected_long.chars().count();
+    assert!(
+        char_count > 600 && char_count < 5000,
+        "expected passage length in (600, 5000), got {char_count}"
+    );
+    let markdown = format!(
+        "---\ntitle: Operations Manual\n---\n\n## Overview\nShort summary by Naru Sol linking to [[Runbook]].\n\n## Escalation Procedure\n{expected_long}\n"
+    );
+    std::fs::write(&note, markdown).unwrap();
+
+    let out = json_of(&[
+        note.to_str().unwrap(),
+        "--offline",
+        "-f",
+        "auto_ontology_mcp",
+        "--source-uri",
+        "https://wiki.example.com/manual",
+    ]);
+    check_contract(&out, "Manual.md with >600-char passage");
+    assert_valid(
+        "save_passages",
+        &json!({"passages": out["passages"], "source": out["source"]}),
+        &tool_schemas(),
+    );
+
+    let passages = out["passages"].as_array().unwrap();
+    assert_eq!(passages.len(), 2, "{passages:#?}");
+    assert_eq!(passages[0]["heading"], "Overview");
+    assert_eq!(passages[0]["locator"], "line 6");
+    assert_eq!(
+        passages[0]["text"],
+        "Short summary by Naru Sol linking to [[Runbook]]."
+    );
+
+    let long = &passages[1];
+    assert_eq!(long["kind"], "quote");
+    assert_eq!(long["heading"], "Escalation Procedure");
+    assert_eq!(long["locator"], "lines 9-16");
+    assert_eq!(long["text"], expected_long);
+    assert!(!long["text"].as_str().unwrap().ends_with('…'));
+    assert_eq!(long["terms"], json!(["Manual"]));
+}
+
 /// `add_records` has no field for who typed a record (`property_graph`'s `by`, for Meta
 /// Ontology Lean's MOL-132): records a model typed still fit the store's tool schema, carry
 /// no `by` column the store would refuse, and the loss report counts them. Records the
@@ -3336,4 +3403,1197 @@ fn who_typed_a_record_is_reported_lost_and_never_sent() {
     };
     assert_eq!(lost(&ir("gpt", "exact_quote_verifier")), Some(2));
     assert_eq!(lost(&ir("deterministic", "symbolic_parser")), None);
+}
+
+/// Auto Ontology MCP AOM-281 (`_discover_cross_source_joins` and cross-source `Validator` over
+/// `_VirtualCatalog`): offline `auto_ontology_mcp` extraction preserves snake_case table and
+/// column identifiers (never leading `_`), declared natural keys (`keys` and column `key: true`),
+/// exact column types (`text`, `integer`, `number`), and `add_records` ordering where current
+/// rows precede superseded and retracted rows (`_status`, `_retracted_reason`,
+/// `_superseded_by: {"keys": ...}`), with every emitted object passing `tool_schemas.json`.
+#[test]
+fn cross_source_join_keys_types_and_retired_rows_match_aom_281_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let schema_path = dir.path().join("regional_contracts.yaml");
+    std::fs::write(
+        &schema_path,
+        "\
+entity_types:
+  - name: RegionalContract
+    description: Regional billing contract joined across datasources by contract_code
+    keys: [contract_code]
+    properties:
+      contract_code: {type: string, required: true}
+      seat_count: {type: integer, required: true}
+      amount_usd: {type: number, required: true}
+      valid_from: {type: date}
+      valid_until: {type: date}
+relation_types: []
+",
+    )
+    .unwrap();
+
+    // 1) Offline deterministic table extraction with temporal supersession (`valid_until` -> `valid_from`).
+    let csv_path = dir.path().join("regional_contracts.csv");
+    std::fs::write(
+        &csv_path,
+        "\
+contract_code,seat_count,amount_usd,valid_from,valid_until
+C7,10,100.5,2026-01-01,2026-02-10
+C7,12,120.75,2026-02-10,
+C8,5,80.25,2026-01-15,
+",
+    )
+    .unwrap();
+
+    let csv_out = json_of(&[
+        csv_path.to_str().unwrap(),
+        "--offline",
+        "-m",
+        "strict",
+        "--schema",
+        schema_path.to_str().unwrap(),
+        "-f",
+        "auto_ontology_mcp",
+    ]);
+    check_contract(&csv_out, "AOM-281 cross-source CSV contract");
+
+    let assert_entity_def = |out: &Value, ctx: &str| {
+        let entities = out["entities"].as_array().unwrap();
+        assert_eq!(entities.len(), 1, "{ctx}: {entities:#?}");
+        let def = &entities[0];
+        assert_eq!(def["name"], "RegionalContract", "{ctx}");
+        let table = def["table"].as_str().unwrap();
+        assert_eq!(table, "regional_contracts", "{ctx}");
+        assert!(
+            is_ident(table, 63) && !table.starts_with('_'),
+            "{ctx}: {table}"
+        );
+        assert_eq!(def["keys"], json!(["contract_code"]), "{ctx}");
+
+        let cols = def["columns"].as_array().unwrap();
+        let mut by_col = std::collections::HashMap::new();
+        for col in cols {
+            let cname = col["name"].as_str().unwrap();
+            assert!(
+                is_ident(cname, 63) && !cname.starts_with('_') && cname != "id",
+                "{ctx}: column {cname}"
+            );
+            by_col.insert(cname, col);
+        }
+        assert_eq!(by_col["contract_code"]["type"], "text", "{ctx}");
+        assert_eq!(by_col["contract_code"]["key"], json!(true), "{ctx}");
+        assert_eq!(by_col["contract_code"]["required"], json!(true), "{ctx}");
+        assert_eq!(by_col["seat_count"]["type"], "integer", "{ctx}");
+        assert!(by_col["seat_count"].get("key").is_none(), "{ctx}");
+        assert_eq!(by_col["amount_usd"]["type"], "number", "{ctx}");
+        assert!(by_col["amount_usd"].get("key").is_none(), "{ctx}");
+    };
+    assert_entity_def(&csv_out, "CSV define_entity");
+
+    let csv_rows = csv_out["records"][0]["records"].as_array().unwrap();
+    assert_eq!(csv_rows.len(), 3, "{csv_rows:#?}");
+    assert!(csv_rows[0].get("_status").is_none(), "{csv_rows:#?}");
+    assert!(csv_rows[1].get("_status").is_none(), "{csv_rows:#?}");
+    let current_codes: HashSet<&str> = csv_rows[..2]
+        .iter()
+        .map(|r| r["contract_code"].as_str().unwrap())
+        .collect();
+    assert_eq!(current_codes, HashSet::from(["C7", "C8"]));
+    let c7_current = csv_rows[..2]
+        .iter()
+        .find(|r| r["contract_code"] == "C7")
+        .unwrap();
+    assert_eq!(c7_current["seat_count"], json!(12));
+    assert_eq!(c7_current["amount_usd"], json!(120.75));
+    assert_eq!(csv_rows[2]["contract_code"], "C7");
+    assert_eq!(csv_rows[2]["seat_count"], json!(10));
+    assert_eq!(csv_rows[2]["amount_usd"], json!(100.5));
+    assert_eq!(csv_rows[2]["_status"], "superseded");
+    assert_eq!(
+        csv_rows[2]["_superseded_by"],
+        json!({"keys": {"contract_code": "C7"}})
+    );
+
+    // 2) Offline extraction with both superseded and retracted rows via local plugin strategy.
+    let ledger_path = dir.path().join("ledger.txt");
+    std::fs::write(
+        &ledger_path,
+        "Contract C7 initially billed 10 seats at 100.5, withdrawn draft C7 9 seats at 95.0, \
+         corrected to C7 12 seats at 120.75. Contract C8 for 5 seats at 80.25 was retracted as duplicate.",
+    )
+    .unwrap();
+    let plugin_path = dir.path().join("retired_contracts_plugin.py");
+    std::fs::write(
+        &plugin_path,
+        r#"import json, sys
+req = json.load(sys.stdin)
+chunk = req["chunks"][0]
+cid = chunk["chunk_id"]
+def prov(quote):
+    idx = chunk["text"].index(quote)
+    return [{"modality": "text", "chunk_id": cid, "char_start": idx, "char_end": idx + len(quote), "evidence": quote}]
+entities = [
+    {
+        "id": "c7_sup",
+        "type": "RegionalContract",
+        "properties": {"contract_code": "C7", "seat_count": 10, "amount_usd": 100.5},
+        "status": "superseded",
+        "provenance": prov("C7 initially billed 10 seats at 100.5"),
+    },
+    {
+        "id": "c7_ret",
+        "type": "RegionalContract",
+        "properties": {"contract_code": "C7", "seat_count": 9, "amount_usd": 95.0},
+        "status": "retracted",
+        "retracted_reason": "withdrawn draft",
+        "provenance": prov("withdrawn draft C7 9 seats at 95.0"),
+    },
+    {
+        "id": "c7_cur",
+        "type": "RegionalContract",
+        "properties": {"contract_code": "C7", "seat_count": 12, "amount_usd": 120.75},
+        "provenance": prov("C7 12 seats at 120.75"),
+    },
+    {
+        "id": "c8_ret",
+        "type": "RegionalContract",
+        "properties": {"contract_code": "C8", "seat_count": 5, "amount_usd": 80.25},
+        "status": "retracted",
+        "retracted_reason": "duplicate filing",
+        "provenance": prov("Contract C8 for 5 seats at 80.25 was retracted"),
+    },
+]
+json.dump({"entities": entities, "relations": []}, sys.stdout)
+"#,
+    )
+    .unwrap();
+
+    let plugin_out = json_of(&[
+        ledger_path.to_str().unwrap(),
+        "--offline",
+        "-m",
+        "strict",
+        "--schema",
+        schema_path.to_str().unwrap(),
+        "--strategy",
+        plugin_path.to_str().unwrap(),
+        "-f",
+        "auto_ontology_mcp",
+    ]);
+    check_contract(&plugin_out, "AOM-281 cross-source retired rows contract");
+    assert_entity_def(&plugin_out, "plugin define_entity");
+
+    let rows = plugin_out["records"][0]["records"].as_array().unwrap();
+    assert_eq!(rows.len(), 4, "{rows:#?}");
+    // Current row comes first; all retired rows (`superseded` and `retracted`) follow.
+    assert_eq!(rows[0]["contract_code"], "C7");
+    assert_eq!(rows[0]["seat_count"], json!(12));
+    assert_eq!(rows[0]["amount_usd"], json!(120.75));
+    assert!(rows[0].get("_status").is_none(), "{rows:#?}");
+
+    assert_eq!(rows[1]["_status"], "superseded");
+    assert_eq!(rows[1]["amount_usd"], json!(100.5));
+    assert_eq!(
+        rows[1]["_superseded_by"],
+        json!({"keys": {"contract_code": "C7"}})
+    );
+
+    assert_eq!(rows[2]["_status"], "retracted");
+    assert_eq!(rows[2]["amount_usd"], json!(95.0));
+    assert_eq!(rows[2]["_retracted_reason"], "withdrawn draft");
+    assert_eq!(
+        rows[2]["_superseded_by"],
+        json!({"keys": {"contract_code": "C7"}})
+    );
+
+    assert_eq!(rows[3]["contract_code"], "C8");
+    assert_eq!(rows[3]["_status"], "retracted");
+    assert_eq!(rows[3]["_retracted_reason"], "duplicate filing");
+    assert!(rows[3].get("_superseded_by").is_none(), "{rows:#?}");
+}
+
+/// Auto Ontology MCP AOM-290 (`pitfalls._forms`) pluralization parity and undeclared
+/// ISO `date` / `datetime` column inference: `define_entity.table` agrees with
+/// `property_graph` `schema.entity_types[].auto_ontology_mcp.table`, and undeclared
+/// properties observed on records infer `"date"` only for valid 10-char ISO calendar
+/// dates, `"datetime"` for valid ISO timestamps (or mixed date + datetime), and `"text"`
+/// for bare years, year-months, plain strings, or mixed types.
+#[test]
+fn table_pluralization_and_undeclared_temporal_columns_match_aom_290_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let schema_path = dir.path().join("plural_and_temporal.yaml");
+    std::fs::write(
+        &schema_path,
+        "\
+entity_types:
+  - {name: Branch, keys: [name], properties: {branch_code: {type: string}, name: {type: string, required: true}}}
+  - {name: Box, keys: [name], properties: {name: {type: string}}}
+  - {name: Dish, keys: [name], properties: {name: {type: string}}}
+  - {name: Address, keys: [name], properties: {name: {type: string}}}
+  - {name: Class, keys: [name], properties: {name: {type: string}}}
+  - {name: Repairs, keys: [name], properties: {name: {type: string}}}
+  - {name: Orders, keys: [name], properties: {name: {type: string}}}
+  - {name: Company, keys: [name], properties: {name: {type: string}}}
+  - {name: Copy, keys: [name], properties: {name: {type: string}}}
+  - {name: Survey, keys: [name], properties: {name: {type: string}}}
+  - {name: Deploy, keys: [name], properties: {name: {type: string}}}
+  - {name: Guy, keys: [name], properties: {name: {type: string}}}
+relation_types: []
+",
+    )
+    .unwrap();
+
+    // Hybrid extraction on Branch CSV with declared `branch_code` + `name` plus undeclared temporal/text columns.
+    let csv_path = dir.path().join("branches.csv");
+    std::fs::write(
+        &csv_path,
+        "\
+branch_code,name,curator,opened_on,audited_at,last_event,founded_year,review_month,mixed_note
+BR-1,Central,Naru Sol,2024-02-29,2026-03-01T09:30:00Z,2026-03-01,2026,2026-03,2026-03-01
+BR-2,Harbor,Naru Song,2026-05-12,2026-05-12 14:45:00,2026-05-12T18:00:00+09:00,2025,2026-05,pending
+BR-3,Annex,Naru Sol,,,,,,
+",
+    )
+    .unwrap();
+
+    let aom = json_of(&[
+        csv_path.to_str().unwrap(),
+        "--offline",
+        "-m",
+        "hybrid",
+        "--schema",
+        schema_path.to_str().unwrap(),
+        "-f",
+        "auto_ontology_mcp",
+    ]);
+    check_contract(
+        &aom,
+        "AOM-290 pluralization and undeclared temporal columns",
+    );
+
+    let pg = json_of(&[
+        csv_path.to_str().unwrap(),
+        "--offline",
+        "-m",
+        "hybrid",
+        "--schema",
+        schema_path.to_str().unwrap(),
+        "-f",
+        "property_graph",
+    ]);
+
+    let expected_tables = [
+        ("Branch", "branches"),
+        ("Box", "boxes"),
+        ("Dish", "dishes"),
+        ("Address", "addresses"),
+        ("Class", "classes"),
+        ("Repairs", "repairs"),
+        ("Orders", "orders"),
+        ("Company", "companies"),
+        ("Copy", "copies"),
+        ("Survey", "surveys"),
+        ("Deploy", "deploys"),
+        ("Guy", "guys"),
+    ];
+    for (entity_name, want_table) in expected_tables {
+        let aom_def = aom["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == entity_name)
+            .unwrap_or_else(|| panic!("missing define_entity for {entity_name}"));
+        assert_eq!(aom_def["table"], want_table, "{entity_name}");
+        let pg_def = pg["schema"]["entity_types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == entity_name)
+            .unwrap_or_else(|| panic!("missing property_graph type for {entity_name}"));
+        assert_eq!(
+            pg_def["auto_ontology_mcp"]["table"], want_table,
+            "property_graph store_names mismatch for {entity_name}"
+        );
+    }
+
+    let branch_def = aom["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "Branch")
+        .unwrap();
+    let col_types: std::collections::HashMap<&str, &str> = branch_def["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["name"].as_str().unwrap(), c["type"].as_str().unwrap()))
+        .collect();
+    assert_eq!(col_types.get("name"), Some(&"text"), "{col_types:?}");
+    assert_eq!(col_types.get("curator"), Some(&"text"), "{col_types:?}");
+    assert_eq!(col_types.get("opened_on"), Some(&"date"), "{col_types:?}");
+    assert_eq!(
+        col_types.get("audited_at"),
+        Some(&"datetime"),
+        "{col_types:?}"
+    );
+    assert_eq!(
+        col_types.get("last_event"),
+        Some(&"datetime"),
+        "{col_types:?}"
+    );
+    assert_eq!(
+        col_types.get("founded_year"),
+        Some(&"text"),
+        "{col_types:?}"
+    );
+    assert_eq!(
+        col_types.get("review_month"),
+        Some(&"text"),
+        "{col_types:?}"
+    );
+    assert_eq!(col_types.get("mixed_note"), Some(&"text"), "{col_types:?}");
+}
+
+/// Converts an `auto_ontology_mcp` bundle (`entities`, `concepts`) into an equivalent
+/// `export_ontology` (`auto-ontology-mcp/v1`) document (`terms` with `spec` and
+/// `term_relations`), so III->I re-extraction is verified against both schema shapes.
+fn aom_bundle_to_export_ontology(aom: &Value) -> Value {
+    let terms: Vec<Value> = aom["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let mut spec = json!({
+                "table": e["table"],
+                "keys": e.get("keys").cloned().unwrap_or_else(|| json!([])),
+                "columns": e["columns"],
+            });
+            if let Some(ont) = e.get("ontology") {
+                spec["ontology"] = ont.clone();
+            }
+            json!({
+                "name": e["name"],
+                "table": e["table"],
+                "status": "draft",
+                "description": e.get("description").cloned().unwrap_or(Value::Null),
+                "synonyms": e.get("synonyms").cloned().unwrap_or_else(|| json!([])),
+                "columns": [],
+                "sql_attributes": [],
+                "spec": spec,
+            })
+        })
+        .collect();
+
+    let mut term_relations: Vec<Value> = Vec::new();
+    for c in aom["concepts"].as_array().into_iter().flatten() {
+        let Some(src) = c.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        for r in c["relations"].as_array().into_iter().flatten() {
+            let mut tr = json!({
+                "source": src,
+                "relation": r["relation"],
+                "target": r["target"],
+            });
+            if let Some(desc) = r.get("description") {
+                tr["description"] = desc.clone();
+            }
+            term_relations.push(tr);
+        }
+    }
+
+    json!({
+        "format": "auto-ontology-mcp/v1",
+        "terms": terms,
+        "term_relations": term_relations,
+        "relationships": [],
+    })
+}
+
+/// Mirrors Meta Ontology Lean MOL-166 `scripts/trilogy_store.py::compare`: verifies that
+/// entity-type, relation-type and relation counts do not shrink, every
+/// `schema.relation_types` `(name, source, target)` triple is preserved, and every
+/// extracted relation's `(type, (source_type, source_keys), (target_type, target_keys))`
+/// multiset entry is preserved.
+fn assert_mol166_iii_to_i_preserved(before: &Value, after: &Value, ctx: &str) {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    type RelTypeKey = (String, String, String);
+    type EntKey = (String, Vec<(String, String)>);
+    type RelInstKey = (String, EntKey, EntKey);
+
+    let snapshot = |doc: &Value, side: &str| {
+        let ets = doc["schema"]["entity_types"].as_array().unwrap();
+        let rts_raw = doc["schema"]["relation_types"].as_array().unwrap();
+        let rels_raw = doc["relations"].as_array().unwrap();
+        let counts = (ets.len(), rts_raw.len(), rels_raw.len());
+
+        let rts: BTreeSet<RelTypeKey> = rts_raw
+            .iter()
+            .map(|rt| {
+                (
+                    rt["name"].as_str().unwrap().to_string(),
+                    rt["source"].as_str().unwrap().to_string(),
+                    rt["target"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+
+        let mut type_keys: std::collections::HashMap<String, Vec<String>> = Default::default();
+        for et in ets {
+            let ks: Vec<String> = et["keys"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            type_keys.insert(et["name"].as_str().unwrap().to_string(), ks);
+        }
+
+        let mut ents: std::collections::HashMap<String, EntKey> = Default::default();
+        for e in doc["entities"].as_array().unwrap() {
+            let etype = e["type"].as_str().unwrap().to_string();
+            let props = e["properties"].as_object();
+            let kv: Vec<(String, String)> = match type_keys.get(&etype) {
+                Some(ks) if !ks.is_empty() => ks
+                    .iter()
+                    .map(|k| {
+                        let v = props.and_then(|m| m.get(k)).unwrap_or(&Value::Null);
+                        (k.clone(), serde_json::to_string(v).unwrap())
+                    })
+                    .collect(),
+                _ => match props {
+                    Some(m) if !m.is_empty() => m
+                        .iter()
+                        .map(|(k, v)| (k.clone(), serde_json::to_string(v).unwrap()))
+                        .collect(),
+                    _ => vec![("_id".to_string(), serde_json::to_string(&e["id"]).unwrap())],
+                },
+            };
+            ents.insert(e["id"].as_str().unwrap().to_string(), (etype, kv));
+        }
+
+        let mut rels: BTreeMap<RelInstKey, usize> = BTreeMap::new();
+        for r in rels_raw {
+            let sid = r["source_id"].as_str().unwrap();
+            let tid = r["target_id"].as_str().unwrap();
+            let src = ents.get(sid).cloned().unwrap_or_else(|| {
+                (
+                    format!("<missing-{side}>"),
+                    vec![("_id".into(), sid.into())],
+                )
+            });
+            let tgt = ents.get(tid).cloned().unwrap_or_else(|| {
+                (
+                    format!("<missing-{side}>"),
+                    vec![("_id".into(), tid.into())],
+                )
+            });
+            let key = (r["type"].as_str().unwrap().to_string(), src, tgt);
+            *rels.entry(key).or_insert(0) += 1;
+        }
+        (counts, rts, rels)
+    };
+
+    let (b_cnt, b_rts, b_rels) = snapshot(before, "before");
+    let (a_cnt, a_rts, a_rels) = snapshot(after, "after");
+    assert!(
+        a_cnt.0 >= b_cnt.0 && a_cnt.1 >= b_cnt.1 && a_cnt.2 >= b_cnt.2,
+        "{ctx}: counts shrank from {b_cnt:?} to {a_cnt:?}"
+    );
+    let miss_rts: Vec<_> = b_rts.difference(&a_rts).collect();
+    assert!(
+        miss_rts.is_empty(),
+        "{ctx}: missing relation_types {miss_rts:?} (after: {a_rts:?})"
+    );
+    for (rel_key, &want_n) in &b_rels {
+        let got_n = a_rels.get(rel_key).copied().unwrap_or(0);
+        assert!(
+            got_n >= want_n,
+            "{ctx}: relation {rel_key:?} occurred {want_n} times before, {got_n} times after\nafter rels: {a_rels:#?}"
+        );
+    }
+}
+
+/// Meta Ontology Lean MOL-166 (`scripts/trilogy_store.py::compare` III->I):
+/// 1. Schema-less extraction of `examples/team.csv` (8 relations) and a multi-table folder
+///    (9 relations) preserves every `(name, source, target)` relation type, every relation's
+///    endpoint entity types and key values, and row scalar properties when re-extracted with
+///    `--schema` set to either `auto_ontology_mcp` or `export_ontology`.
+/// 2. Multiple entity types (`Hold`, `Loan`) declaring `member: ref:Member` and `copy: ref:Copy`
+///    disambiguate duplicate relation names by source (`MEMBER_LOAN`, `COPY_LOAN` instead of
+///    `MEMBER_MEMBER`, `COPY_COPY`) and preserve all 18 relations across III->I re-extraction.
+#[test]
+fn mol166_iii_to_i_preserves_induced_and_ref_relations() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1a. Single-table schema-less induction (`examples/team.csv`: 8 relations -> 8).
+    let team_before = json_of(&["examples/team.csv", "--offline", "-f", "property_graph"]);
+    assert_eq!(team_before["relations"].as_array().unwrap().len(), 8);
+    let team_aom = json_of(&["examples/team.csv", "--offline", "-f", "auto_ontology_mcp"]);
+    check_contract(&team_aom, "MOL-166 team.csv auto_ontology_mcp");
+    let team_aom_path = dir.path().join("team_aom.json");
+    std::fs::write(
+        &team_aom_path,
+        serde_json::to_string_pretty(&team_aom).unwrap(),
+    )
+    .unwrap();
+    let team_export_path = dir.path().join("team_export.json");
+    std::fs::write(
+        &team_export_path,
+        serde_json::to_string_pretty(&aom_bundle_to_export_ontology(&team_aom)).unwrap(),
+    )
+    .unwrap();
+
+    for (kind, schema_path) in [
+        ("auto_ontology_mcp", &team_aom_path),
+        ("export_ontology", &team_export_path),
+    ] {
+        let team_after = json_of(&[
+            "examples/team.csv",
+            "--offline",
+            "--schema",
+            schema_path.to_str().unwrap(),
+            "-f",
+            "property_graph",
+        ]);
+        assert_eq!(
+            team_after["relations"].as_array().unwrap().len(),
+            8,
+            "team.csv ({kind})"
+        );
+        assert_mol166_iii_to_i_preserved(&team_before, &team_after, &format!("team.csv ({kind})"));
+        let naru = team_after["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["type"] == "Person" && e["properties"]["name"] == "Naru Sol")
+            .expect("Naru Sol Person entity");
+        assert_eq!(naru["properties"]["role"], "Product Designer");
+        assert_eq!(naru["properties"]["project"], "Review Console");
+        assert_eq!(naru["properties"]["language"], "TypeScript");
+        assert_eq!(naru["properties"]["organization"], "Developer Experience");
+    }
+
+    // 1b. Multi-table folder schema-less induction (9 relations -> 9).
+    let folder = dir.path().join("workspace");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("departments.csv"),
+        "name,city,floor\nEngineering,Seoul,3\nResearch,Seoul,5\nDesign,Busan,2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("projects.csv"),
+        "name,language,department\nOntology Engine,Rust,Engineering\nEvidence Verifier,Rust,Research\nReview Console,TypeScript,Design\n",
+    )
+    .unwrap();
+    let folder_before = json_of(&[
+        folder.to_str().unwrap(),
+        "--merge",
+        "--offline",
+        "-f",
+        "property_graph",
+    ]);
+    assert_eq!(folder_before["relations"].as_array().unwrap().len(), 9);
+    let folder_aom = json_of(&[
+        folder.to_str().unwrap(),
+        "--merge",
+        "--offline",
+        "-f",
+        "auto_ontology_mcp",
+    ]);
+    check_contract(&folder_aom, "MOL-166 multi-table folder auto_ontology_mcp");
+    let folder_aom_path = dir.path().join("folder_aom.json");
+    std::fs::write(
+        &folder_aom_path,
+        serde_json::to_string_pretty(&folder_aom).unwrap(),
+    )
+    .unwrap();
+    let folder_export_path = dir.path().join("folder_export.json");
+    std::fs::write(
+        &folder_export_path,
+        serde_json::to_string_pretty(&aom_bundle_to_export_ontology(&folder_aom)).unwrap(),
+    )
+    .unwrap();
+
+    for (kind, schema_path) in [
+        ("auto_ontology_mcp", &folder_aom_path),
+        ("export_ontology", &folder_export_path),
+    ] {
+        let folder_after = json_of(&[
+            folder.to_str().unwrap(),
+            "--merge",
+            "--offline",
+            "--schema",
+            schema_path.to_str().unwrap(),
+            "-f",
+            "property_graph",
+        ]);
+        assert_eq!(
+            folder_after["relations"].as_array().unwrap().len(),
+            9,
+            "folder ({kind})"
+        );
+        assert_mol166_iii_to_i_preserved(
+            &folder_before,
+            &folder_after,
+            &format!("multi-table folder ({kind})"),
+        );
+    }
+
+    // 2. Duplicate ref columns (`Hold` and `Loan` both having `member: ref:Member` and
+    //    `copy: ref:Copy`): source-based relation names (`MEMBER_LOAN`, `COPY_LOAN`) and
+    //    full 18-relation preservation across III->I re-extraction.
+    let lib_dir = dir.path().join("library");
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    let lib_yaml = dir.path().join("library.yaml");
+    std::fs::write(
+        &lib_yaml,
+        "\
+entity_types:
+  - name: Branch
+    keys: [name]
+    properties:
+      name: {type: string, required: true}
+      city: {type: string}
+  - name: Member
+    keys: [name]
+    properties:
+      name: {type: string, required: true}
+      home_branch: {type: ref:Branch}
+  - name: Copy
+    keys: [copy_code]
+    properties:
+      copy_code: {type: string, required: true}
+      title: {type: string}
+      branch: {type: ref:Branch}
+  - name: Hold
+    keys: [hold_code]
+    properties:
+      hold_code: {type: string, required: true}
+      member: {type: ref:Member}
+      copy: {type: ref:Copy}
+  - name: Loan
+    keys: [loan_code]
+    properties:
+      loan_code: {type: string, required: true}
+      member: {type: ref:Member}
+      copy: {type: ref:Copy}
+      loan_date: {type: date}
+      ready_date: {type: date}
+      fine_amount: {type: integer}
+relation_types: []
+",
+    )
+    .unwrap();
+    std::fs::write(
+        lib_dir.join("branches.csv"),
+        "name,city\nCentral,Seoul\nHarbor,Busan\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib_dir.join("members.csv"),
+        "name,home_branch\nNaru Sol,Central\nNaru Song,Harbor\nMina Park,Central\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib_dir.join("copies.csv"),
+        "copy_code,title,branch\nCP-1,Rust in Action,Central\nCP-2,Lean Proofs,Harbor\nCP-3,Graph Algorithms,Central\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib_dir.join("holds.csv"),
+        "hold_code,member,copy\nHD-1,Mina Park,CP-1\nHD-2,Naru Song,CP-2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib_dir.join("loans.csv"),
+        "loan_code,member,copy,loan_date,ready_date,fine_amount\nLN-1,Naru Sol,CP-2,2026-04-28,2026-05-03,50\nLN-2,Naru Sol,CP-1,2026-05-10,2026-05-12,80\nLN-3,Naru Song,CP-3,2026-05-15,2026-06-02,30\nLN-4,Naru Song,CP-1,2026-05-20,2026-06-05,20\n",
+    )
+    .unwrap();
+
+    let lib_aom = json_of(&[
+        lib_dir.to_str().unwrap(),
+        "--merge",
+        "--offline",
+        "-m",
+        "strict",
+        "--schema",
+        lib_yaml.to_str().unwrap(),
+        "-f",
+        "auto_ontology_mcp",
+    ]);
+    check_contract(&lib_aom, "MOL-166 library ref schema auto_ontology_mcp");
+    let lib_aom_path = dir.path().join("lib_aom.json");
+    std::fs::write(
+        &lib_aom_path,
+        serde_json::to_string_pretty(&lib_aom).unwrap(),
+    )
+    .unwrap();
+    let lib_export_path = dir.path().join("lib_export.json");
+    std::fs::write(
+        &lib_export_path,
+        serde_json::to_string_pretty(&aom_bundle_to_export_ontology(&lib_aom)).unwrap(),
+    )
+    .unwrap();
+
+    let lib_from_aom = json_of(&[
+        lib_dir.to_str().unwrap(),
+        "--merge",
+        "--offline",
+        "-m",
+        "strict",
+        "--schema",
+        lib_aom_path.to_str().unwrap(),
+        "-f",
+        "property_graph",
+    ]);
+    let lib_from_export = json_of(&[
+        lib_dir.to_str().unwrap(),
+        "--merge",
+        "--offline",
+        "-m",
+        "strict",
+        "--schema",
+        lib_export_path.to_str().unwrap(),
+        "-f",
+        "property_graph",
+    ]);
+    for (kind, doc) in [
+        ("auto_ontology_mcp", &lib_from_aom),
+        ("export_ontology", &lib_from_export),
+    ] {
+        let rts: Vec<(&str, &str, &str)> = doc["schema"]["relation_types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["name"].as_str().unwrap(),
+                    r["source"].as_str().unwrap(),
+                    r["target"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rts,
+            [
+                ("HOME_BRANCH", "Member", "Branch"),
+                ("BRANCH", "Copy", "Branch"),
+                ("COPY", "Hold", "Copy"),
+                ("MEMBER", "Hold", "Member"),
+                ("COPY_LOAN", "Loan", "Copy"),
+                ("MEMBER_LOAN", "Loan", "Member"),
+            ],
+            "library ({kind})"
+        );
+        assert_eq!(
+            doc["relations"].as_array().unwrap().len(),
+            18,
+            "library ({kind})"
+        );
+    }
+    assert_mol166_iii_to_i_preserved(&lib_from_aom, &lib_from_export, "library aom vs export");
+
+    // Re-export the extracted graph back to `auto_ontology_mcp` and re-extract once more.
+    let lib_round2_aom = json_of(&[
+        lib_dir.to_str().unwrap(),
+        "--merge",
+        "--offline",
+        "-m",
+        "strict",
+        "--schema",
+        lib_export_path.to_str().unwrap(),
+        "-f",
+        "auto_ontology_mcp",
+    ]);
+    check_contract(&lib_round2_aom, "MOL-166 library round-2 auto_ontology_mcp");
+    let lib_round2_path = dir.path().join("lib_round2_aom.json");
+    std::fs::write(
+        &lib_round2_path,
+        serde_json::to_string_pretty(&lib_round2_aom).unwrap(),
+    )
+    .unwrap();
+    let lib_round2_pg = json_of(&[
+        lib_dir.to_str().unwrap(),
+        "--merge",
+        "--offline",
+        "-m",
+        "strict",
+        "--schema",
+        lib_round2_path.to_str().unwrap(),
+        "-f",
+        "property_graph",
+    ]);
+    assert_mol166_iii_to_i_preserved(&lib_from_export, &lib_round2_pg, "library round-2 III->I");
+}
+
+/// Group B with relation rules and declared relation metadata on relation types from a
+/// concrete entity type, plus a relation type from any type (`*`) that has no Term.
+const RELATION_RULES_SCHEMA: &str = r#"entity_types:
+  - name: Staff
+    properties: { name: { type: string, required: true } }
+    keys: [name]
+  - name: Employee
+    subclass_of: Staff
+    properties:
+      name: { type: string, required: true }
+      title: { type: string }
+    keys: [name]
+  - name: Product
+    properties: { name: { type: string, required: true } }
+    keys: [name]
+  - name: Team
+    properties: { name: { type: string, required: true } }
+    keys: [name]
+relation_types:
+  - { name: WORKS_WITH, source: Employee, target: Employee, iri: "https://example.org/worksWith", same_as: ["http://xmlns.com/foaf/0.1/knows"], subclass_of: RELATED_TO, disjoint_with: [MENTORS] }
+  - { name: MENTORS, source: Employee, target: Employee }
+  - { name: MANAGES, source: Employee, target: Product, cardinality: one_to_one }
+  - { name: MEMBER_OF, source: Employee, target: Team, cardinality: many_to_one }
+  - { name: BUILT_BY, source: Product, target: Team, cardinality: many_to_one }
+  - { name: RELATED_TO, source: "*", target: "*" }
+  - { name: LOCATED_IN, source: "*", target: Team, iri: "https://example.org/locatedIn" }
+constraints:
+  - { kind: irreflexive, target: MANAGES }
+  - { kind: asymmetric, target: MENTORS }
+  - { kind: reflexive, target: WORKS_WITH }
+  - { kind: property_chain, target: BUILT_BY, params: { chain: [MANAGES, BUILT_BY] } }
+  - { kind: asymmetric, target: LOCATED_IN }
+"#;
+
+/// The relation types and relation rules of a `property_graph` schema, in a form two
+/// schemas can be compared in.
+fn relation_rules_of(schema: &Value) -> (Vec<String>, Vec<String>) {
+    let mut rts: Vec<String> = schema["relation_types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["source"] != "*")
+        .map(|r| {
+            format!(
+                "{} {} -> {} iri={} same_as={} subclass_of={} disjoint_with={}",
+                r["name"],
+                r["source"],
+                r["target"],
+                if r["iri_source"] == "builtin" {
+                    &Value::Null
+                } else {
+                    &r["iri"]
+                },
+                r.get("same_as").unwrap_or(&json!([])),
+                r["subclass_of"],
+                r.get("disjoint_with").unwrap_or(&json!([]))
+            )
+        })
+        .collect();
+    rts.sort();
+    let mut rules: Vec<String> = schema["constraints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| {
+            ["irreflexive", "asymmetric", "reflexive", "property_chain"]
+                .contains(&c["kind"].as_str().unwrap_or(""))
+        })
+        .map(|c| format!("{} {} {}", c["kind"], c["target"], c["params"]))
+        .collect();
+    rules.sort();
+    (rts, rules)
+}
+
+#[test]
+fn concrete_source_relation_rules_and_metadata_round_trip_through_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let schema = dir.path().join("rules.yaml");
+    std::fs::write(&schema, RELATION_RULES_SCHEMA).unwrap();
+    let schema = schema.to_str().unwrap();
+    let original = json_of(&[GROUP_B, "--schema", schema, "--offline", "-m", "strict"]);
+    let (rts, rules) = relation_rules_of(&original["schema"]);
+    assert_eq!(rules.len(), 5, "{rules:#?}");
+
+    let aom = json_of(&[
+        GROUP_B,
+        "--schema",
+        schema,
+        "--offline",
+        "-m",
+        "strict",
+        "-f",
+        "auto_ontology_mcp",
+    ]);
+    check_contract(&aom, "relation rules on source Terms");
+    let term = |name: &str| -> Vec<Value> {
+        aom["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .and_then(|e| e["ontology"]["constraints"].as_array().cloned())
+            .unwrap_or_default()
+    };
+    let employee = term("Employee");
+    for (kind, target) in [
+        ("irreflexive", "MANAGES"),
+        ("asymmetric", "MENTORS"),
+        ("reflexive", "WORKS_WITH"),
+    ] {
+        assert!(
+            employee
+                .iter()
+                .any(|c| c["kind"] == kind && c["target"] == target),
+            "{kind} {target}: {employee:#?}"
+        );
+    }
+    let meta = employee
+        .iter()
+        .find(|c| c["kind"] == "relation_type" && c["target"] == "WORKS_WITH")
+        .expect("WORKS_WITH metadata on the Employee Term");
+    assert_eq!(
+        meta["params"],
+        json!({
+            "iri": "https://example.org/worksWith",
+            "same_as": ["http://xmlns.com/foaf/0.1/knows"],
+            "subclass_of": "RELATED_TO",
+            "disjoint_with": ["MENTORS"]
+        })
+    );
+    assert!(term("Product")
+        .iter()
+        .any(|c| c["kind"] == "property_chain" && c["target"] == "BUILT_BY"));
+    // A relation from any type has no Term: its rule and IRI are not sent anywhere.
+    assert!(!aom["entities"].to_string().contains("LOCATED_IN"));
+
+    // Only what rides on the `*` relation is still reported lost.
+    let ws = warnings(&aom);
+    assert_eq!(
+        warning(&ws, "the store keeps no constraints"),
+        "auto_ontology_mcp: the store keeps no constraints (1): asymmetric LOCATED_IN"
+    );
+    assert_eq!(
+        warning(&ws, "relation type iri"),
+        "auto_ontology_mcp: the store keeps no relation type iri, same_as, subclass_of and disjoint_with (1): LOCATED_IN iri https://example.org/locatedIn"
+    );
+
+    // I -> III -> I: the output read back as a schema restores every rule and link.
+    let p = dir.path().join("aom.json");
+    std::fs::write(&p, aom.to_string()).unwrap();
+    let again = json_of(&[
+        GROUP_B,
+        "--schema",
+        p.to_str().unwrap(),
+        "--offline",
+        "-m",
+        "strict",
+    ]);
+    let (rts2, rules2) = relation_rules_of(&again["schema"]);
+    let lost_rule = "\"asymmetric\" \"LOCATED_IN\" null";
+    assert_eq!(
+        rules2,
+        rules
+            .iter()
+            .filter(|r| *r != lost_rule)
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    let declared = |rts: &[String]| -> Vec<String> {
+        rts.iter()
+            .filter(|r| !r.contains("LOCATED_IN"))
+            .map(|r| r.replace("\"cardinality\"", ""))
+            .collect()
+    };
+    assert_eq!(declared(&rts2), declared(&rts));
+    // RELATED_TO has no column of its own: it comes back as an open relation type.
+    assert!(again["schema"]["relation_types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["name"] == "RELATED_TO" && r["source"] == "*" && r["target"] == "*"));
+    assert!(
+        !warnings(&again).iter().any(|w| w.contains("not read")),
+        "{:#?}",
+        warnings(&again)
+    );
+}
+
+#[test]
+fn loss_report_counts_only_wildcard_source_relation_rules_for_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let schema = dir.path().join("rules.yaml");
+    std::fs::write(&schema, RELATION_RULES_SCHEMA).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ontology-anything"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env_remove("OPENROUTER_API_KEY")
+        .env_remove("ONTOLOGY_CONFIG")
+        .env_remove("RUST_LOG")
+        .args(["extract", GROUP_B, "--schema", schema.to_str().unwrap()])
+        .args([
+            "--offline",
+            "-m",
+            "strict",
+            "-f",
+            "auto_ontology_mcp",
+            "--loss-report",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let report: Value = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["format"] == "auto_ontology_mcp")
+        .expect("a loss report on stderr");
+    let losses = report["losses"].as_array().unwrap();
+    let lost = |f: &str| losses.iter().find(|l| l["feature"] == f);
+    let preserved = report["preserved_features"].as_array().unwrap();
+    assert_eq!(report["preserves_inheritance"], true, "{report:#}");
+    for f in ["reflexive", "property_chain", "property_disjoint_with"] {
+        assert!(lost(f).is_none(), "{f}: {report:#}");
+        assert!(preserved.contains(&json!(f)), "{f}: {report:#}");
+    }
+    // MENTORS (from Employee) is kept, LOCATED_IN (from any type) is not.
+    let asym = lost("asymmetric").expect("asymmetric LOCATED_IN lost");
+    assert_eq!(asym["count"], 1);
+    assert!(
+        asym["reason"].as_str().unwrap().contains("1 of 2"),
+        "{asym}"
+    );
+}
+
+/// `export_with_saved_queries.json` holds one example query with `sql`, one `kind: "query"`
+/// SQL attribute and one deprecated one (AOM-299 grounds `validate_sql` on the first two).
+/// The fingerprints below were computed apart from this crate, with Python's
+/// `hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()`.
+const LARGE_ORDERS_SHA256: &str =
+    "19c8c01d8a3eb3236c20195e7cd10683a325623149e947195badb99a9b7841e7";
+const COUNT_ORDERS_SHA256: &str =
+    "43ae9889ebeda610c00b9a69ee62223309416f4be6927b66deea1bd3f5ef9608";
+
+fn orders_csv(dir: &Path) -> String {
+    let csv = dir.join("orders.csv");
+    std::fs::write(&csv, "order_id,amount\nO-1,120\nO-2,40\n").unwrap();
+    csv.to_str().unwrap().to_string()
+}
+
+fn extract_orders(csv: &str, schema: &str, format: &str) -> Vec<u8> {
+    cli(&[
+        csv,
+        "--schema",
+        schema,
+        "--offline",
+        "-m",
+        "strict",
+        "-f",
+        format,
+    ])
+}
+
+#[test]
+fn saved_queries_from_an_export_reach_property_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = orders_csv(dir.path());
+    let schema = format!("{FIXTURES}/export_with_saved_queries.json");
+    let pg: Value =
+        serde_json::from_slice(&extract_orders(&csv, &schema, "property_graph")).unwrap();
+    assert_eq!(
+        pg["schema"]["saved_queries"],
+        json!([
+            {
+                "name": "large_orders",
+                "sql": "SELECT  order_id,\n  amount\nFROM orders\nWHERE amount > 100",
+                "source": "sql_attribute",
+                "term": "Order",
+                "fingerprint": LARGE_ORDERS_SHA256,
+            },
+            {
+                "name": "How many orders are there?",
+                "sql": "SELECT count(*) AS n FROM orders",
+                "source": "example_query",
+                "fingerprint": COUNT_ORDERS_SHA256,
+            },
+        ]),
+        "the deprecated `legacy_total` is left out: {:#}",
+        pg["schema"]
+    );
+    // Example queries with `sql` are read now, so they are no longer reported as unread.
+    let warnings = pg["meta"]["warnings"].to_string();
+    assert!(!warnings.contains("example queries"), "{warnings}");
+    // The `property_graph` schema reads back as a schema with the same saved queries.
+    let back: OntologySchema = serde_json::from_value(pg["schema"].clone()).unwrap();
+    assert_eq!(back.saved_queries.len(), 2);
+    assert_eq!(back.saved_queries[0].fingerprint, LARGE_ORDERS_SHA256);
+    assert_eq!(
+        ontology_engine::schema::sql_fingerprint("  SELECT count(*)\tAS n\n FROM orders "),
+        COUNT_ORDERS_SHA256
+    );
+}
+
+#[test]
+fn saved_queries_have_no_tool_argument_so_aom_output_lists_them_in_warnings() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = orders_csv(dir.path());
+    let schema = format!("{FIXTURES}/export_with_saved_queries.json");
+    let aom: Value =
+        serde_json::from_slice(&extract_orders(&csv, &schema, "auto_ontology_mcp")).unwrap();
+    check_contract(&aom, "orders.csv, export with saved queries");
+    let raw = aom.to_string();
+    for key in ["saved_queries", "sql_attributes", "example_queries"] {
+        assert!(
+            !raw.contains(&format!("\"{key}\"")),
+            "{key} was sent: {raw}"
+        );
+    }
+    let warnings: Vec<&str> = aom["meta"]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|w| w.contains("the store keeps no saved queries (2)"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:#}", aom["meta"]);
+    assert!(warnings[0].contains(LARGE_ORDERS_SHA256), "{}", warnings[0]);
+    assert!(warnings[0].contains(COUNT_ORDERS_SHA256), "{}", warnings[0]);
+    assert!(!warnings[0].contains("legacy_total"), "{}", warnings[0]);
+}
+
+#[test]
+fn without_saved_queries_the_property_graph_output_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = orders_csv(dir.path());
+    let raw =
+        std::fs::read_to_string(format!("{FIXTURES}/export_with_saved_queries.json")).unwrap();
+    let mut export: Value = serde_json::from_str(&raw).unwrap();
+    export["terms"][0]["sql_attributes"] = json!([]);
+    export["example_queries"] = json!([]);
+    let plain = dir.path().join("export_without_saved_queries.json");
+    std::fs::write(&plain, export.to_string()).unwrap();
+    let with: Value = serde_json::from_slice(&extract_orders(
+        &csv,
+        &format!("{FIXTURES}/export_with_saved_queries.json"),
+        "property_graph",
+    ))
+    .unwrap();
+    let bytes = extract_orders(&csv, plain.to_str().unwrap(), "property_graph");
+    assert!(
+        !String::from_utf8_lossy(&bytes).contains("saved_queries"),
+        "an export without saved queries writes no `saved_queries` key"
+    );
+    let without: Value = serde_json::from_slice(&bytes).unwrap();
+    let mut expected = with["schema"].clone();
+    expected.as_object_mut().unwrap().remove("saved_queries");
+    // Same schema bytes as before the saved queries existed: key order included.
+    assert_eq!(
+        serde_json::to_string(&without["schema"]).unwrap(),
+        serde_json::to_string(&expected).unwrap()
+    );
+    assert_eq!(without["entities"], with["entities"]);
+    // An empty list is not serialized either, so older schemas round-trip byte for byte.
+    let empty = OntologySchema::default();
+    assert_eq!(
+        serde_json::to_string(&empty).unwrap(),
+        r#"{"entity_types":[],"relation_types":[],"constraints":[]}"#
+    );
 }

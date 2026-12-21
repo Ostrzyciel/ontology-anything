@@ -287,6 +287,7 @@ async fn v3_routes_novel_prose_to_llm_with_anchors_and_supports_all_output_forma
             separator: None,
         }],
         constraints: vec![],
+        saved_queries: Vec::new(),
     };
 
     let text = b"Clara architected Zephyr for the next-gen compiler.";

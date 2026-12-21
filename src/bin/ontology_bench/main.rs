@@ -384,6 +384,7 @@ fn synthetic_graph(raw_entities: usize) -> (OntologySchema, Vec<Entity>, Vec<Rel
             separator: None,
         }],
         constraints: vec![],
+        saved_queries: Vec::new(),
     };
 
     let first_names = [

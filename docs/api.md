@@ -28,7 +28,7 @@ curl -X POST http://localhost:8080/v1/ontology/extract \
   }'
 ```
 
-Tables and nested documents sent without a schema (CSV, TSV, spreadsheets, JSON, YAML, TOML, XML) are read without a model here too, whatever the provider: 0 model calls, a few milliseconds, and sources down to the line, cell or JSON Pointer. Send `"read_tables_with_model": true` to have the model read them instead. To never call a model, pick `"provider": {"name": "offline"}` in a request, a job or gRPC `options_json`, or set `default_provider = "offline"` in the config.
+Tables and nested documents (CSV, TSV, spreadsheets, JSON, YAML, TOML, XML) are read without a model here too, with or without a schema and whatever the provider: 0 model calls, a few milliseconds, and sources down to the line, cell, JSON Pointer or XML path. In archives and e-mails that mix prose with tables or nested attachments, the structured parts are read without a model and only the prose goes to the model. Send `"read_tables_with_model": true` to have the model read tables and nested documents instead. To never call a model, pick `"provider": {"name": "offline"}` in a request, a job or gRPC `options_json`, or set `default_provider = "offline"` in the config.
 
 ## Large files: async jobs (long video and audio, up to 512 MB)
 

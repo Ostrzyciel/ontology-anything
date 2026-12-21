@@ -504,6 +504,7 @@ mod tests {
                 },
             ],
             constraints: vec![],
+            saved_queries: Vec::new(),
         };
         let existing = vec![
             ClosureTriple {

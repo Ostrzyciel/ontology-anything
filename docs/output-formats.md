@@ -299,3 +299,5 @@ Every key maps to an IRI through `@context`, so an RDF parser keeps every value 
 ```
 
 </details>
+
+`define_entity.ontology.constraints` of an entity type also holds the rules of the relation types that start from it (`reflexive`, `irreflexive`, `asymmetric`, `property_chain`, `symmetric`, `transitive`, `inverse_of`) and one `{"kind": "relation_type", "target": "<relation>", "params": {...}}` entry for each such relation type that declares an `iri`, `same_as`, `subclass_of` or `disjoint_with`. Reading the output back with `--schema` restores them. `meta.warnings` and `--loss-report` count as lost only what rides on a relation type from any type (`*`).

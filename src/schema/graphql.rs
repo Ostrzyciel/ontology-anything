@@ -867,6 +867,7 @@ pub fn schema_from_graphql_with_warnings(
         entity_types,
         relation_types,
         constraints,
+        saved_queries: Vec::new(),
     };
     Ok((schema, p.unread.warnings()))
 }

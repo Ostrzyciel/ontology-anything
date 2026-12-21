@@ -1753,6 +1753,7 @@ pub(crate) fn schema_from_triples(
             entity_types,
             relation_types,
             constraints,
+            saved_queries: Vec::new(),
         },
         warnings,
     ))

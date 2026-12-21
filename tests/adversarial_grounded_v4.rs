@@ -128,6 +128,7 @@ fn schema() -> OntologySchema {
             rel("WORKS_FOR", "Person", "Organization"),
         ],
         constraints: vec![],
+        saved_queries: Vec::new(),
     }
 }
 

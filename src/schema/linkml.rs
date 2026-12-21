@@ -932,6 +932,7 @@ pub fn schema_from_linkml(doc: &Y) -> Result<(OntologySchema, Vec<String>), Stri
             entity_types,
             relation_types,
             constraints,
+            saved_queries: Vec::new(),
         },
         out,
     ))

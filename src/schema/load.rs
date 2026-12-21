@@ -890,6 +890,7 @@ fn meta_ontology_schema_from_value(v: &Value) -> Result<(OntologySchema, Vec<Str
             entity_types,
             relation_types,
             constraints,
+            saved_queries: Vec::new(),
         },
         warnings,
     ))

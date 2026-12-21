@@ -17,6 +17,23 @@ keep their rows through the round trip). `tests/aom_contract.rs` checks the
   At AOM-275 (`9ea0a513120e06e446b806ddc4c77acfe2d668ce`), the dump changed only the
   descriptions of `add_records.records` and `ingest_ontology_anything.payload`.
   The C7 CLI test checks those fields and the citations for both versions.
+  At Auto Ontology MCP v0.9.0 (`8351f8e334e4b0b211917b9ba86747c607a270a5`, AOM-278), the
+  dump matched all seven stored tool schemas with no changes. `search_text` added
+  `truncated` and `passage_ref` on passage hits, and `get_source` added `passage_ref` (with
+  a numeric source ID) to reopen the full passage text, `fact_status` and `warnings`.
+  At main `11ef290aa25fec908a95948caaa1760e9268c2a1` (AOM-281), the dump matched all seven
+  stored tool schemas with no changes; only the `datasource` argument on `search_ontology`,
+  `check_answerable` and `get_query_context` expanded to accept `"*"` and comma-separated
+  datasource lists.
+  At main `eb55c392d7dc8a016625aefc5b7f2415811eb55b` (PR #226: AOM-290 question-guided SQL
+  warnings, AOM-292 split guides under `docs/`, and AOM-296 Meta Ontology Lean `9d39ed8cab4a`
+  parity review), the dump matched all seven stored tool schemas with no changes, and
+  `CONTRACT_VERSION` stays `"1.6"`.
+  At main `69de83eb695bfa0b0aab8032d3a267fe3a964bbb` (PR #227: AOM-299 saved-query
+  provenance in `validate_sql` / `run_sql` grounding, and AOM-298 README Ontology Trilogy
+  block first), the dump matched all seven stored tool schemas with no changes, and
+  `CONTRACT_VERSION` stays `"1.6"`. No stored tool takes saved SQL, so
+  `schema.saved_queries` stays in `property_graph` only.
 - `export_ontology.json`: an `export_ontology(format="json")` document from a knowledge
   store holding `Organization`, `Project` (with `owner: ref:Organization`) and `Person`
   (with `employer: ref:Organization` and `leads: ref:Project`) plus one concept. The
@@ -71,6 +88,13 @@ doc = json.loads(svc.export_ontology("knowledge", "json", known_entities=True)["
 print(json.dumps(doc, indent=2, ensure_ascii=False))
 ```
 
+- `export_with_saved_queries.json`: hand-written in the `export_ontology` shape of
+  `69de83eb`. The `Order` Term has one `kind: "query"` SQL attribute (`large_orders`) and
+  one deprecated one (`legacy_total`), and `example_queries` has one entry with `sql`.
+  `tests/aom_contract.rs` (`saved_queries_*`) checks `schema.saved_queries`, the SHA-256
+  fingerprints against literals computed with Python's `hashlib`, that the deprecated
+  attribute is left out, and that an export without saved queries writes the same output
+  as before.
 - `export_with_rules.json`: hand-written, not exported. An `export_ontology` document whose
   Terms, columns, root `constraints`, `relationships` and `term_relations` state every rule
   `--schema` keeps (`subclass_of`, `disjoint_with`, `cardinality`, `enum`, `key`, `unit`,

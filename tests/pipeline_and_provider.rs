@@ -198,6 +198,7 @@ fn strict_schema() -> OntologySchema {
             separator: None,
         }],
         constraints: vec![],
+        saved_queries: Vec::new(),
     }
 }
 

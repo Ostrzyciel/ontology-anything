@@ -100,7 +100,7 @@ pub(super) fn fold(
         warnings.extend(found);
     }
     warnings.extend(idx.unit_warnings());
-    warnings.extend(idx.temporal_warnings());
+    warnings.extend(idx.read_warnings());
     if gone.is_empty() {
         return warnings;
     }

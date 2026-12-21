@@ -1316,6 +1316,7 @@ fn read(doc: &Y, custom: bool) -> Result<(OntologySchema, Vec<String>), String> 
             entity_types,
             relation_types,
             constraints,
+            saved_queries: Vec::new(),
         },
         out,
     ))

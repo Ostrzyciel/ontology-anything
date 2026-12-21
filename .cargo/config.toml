@@ -1,0 +1,5 @@
+# Builds stay in this checkout's own `target/`. Without this, Cargo picks up the config of a parent folder
+# (the Preconquer repo shares `desktop/target` between projects), and worktrees of this package overwrite
+# each other's `target/debug/ontology-anything`, so CLI tests (CARGO_BIN_EXE_*) ran another branch's binary.
+[build]
+target-dir = "target"

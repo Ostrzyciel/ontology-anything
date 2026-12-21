@@ -42,6 +42,12 @@ under `schema`, they appear only when the schema states such a key, so the versi
 `meta.source_encoding_method` (`bom`, `declared`, `override` or `detected`) appear only
 for input that was not UTF-8, so they keep the version too; `example.json` is UTF-8 and
 has neither.
+`schema.saved_queries` (`[{name, sql, source, term?, fingerprint}]`) appears only when the
+schema is an auto-ontology-mcp export with saved SQL (a `kind: "query"` SQL attribute that
+is not deprecated, or an example query with `sql`), so it keeps the version too;
+`example.json` has none. `fingerprint` is the SHA-256 of the whitespace-collapsed SQL,
+while auto-ontology-mcp hashes the normalized form of SQL that parses (see
+`docs/integrations.md`).
 Meta Ontology Lean keeps a copy of `example.json` as its contract.
 `tests/property_graph_contract.rs` fails when the output's shape (every key path and
 value type) or schema drifts from it. A new key raises the minor version; renaming or

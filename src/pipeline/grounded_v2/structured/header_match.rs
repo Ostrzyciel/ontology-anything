@@ -67,7 +67,8 @@ pub struct TablePlan {
     /// properties (`Date` with two date properties).
     pub ambiguous: Vec<(usize, Vec<String>)>,
     /// Second roles: a property of the row type that is also another type's key
-    /// (`order_id` of an order line keyed by `order_id, line_no`) references that type.
+    /// (`order_id` of an order line keyed by `order_id, line_no`) or linked entity
+    /// column (`language` or `organization` on an induced row type) references that type.
     pub references: Vec<(usize, HeaderRole)>,
     /// The table has no row type and its rows are relations. Its end columns are
     /// [`HeaderRole::Entity`] without a relation.
@@ -1044,6 +1045,64 @@ pub fn row_type<'a>(schema: &'a OntologySchema, headers: &[String]) -> Option<&'
             return Some(et);
         }
     }
+    // When every anchored type is anchored on the exact same plain header(s) (such as a
+    // shared `name` column after a single `ref:<Entity>` column became a relation type)
+    // and only one of those types has an outgoing `entity_col` match on another header,
+    // that type is the row (`name, home_branch` -> `Member`, not a junction table).
+    let anchor_cols = |et: &EntityTypeDef| -> Vec<usize> {
+        let own = type_names(et);
+        headers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, h)| {
+                if own.contains(&fold(strip_unit(h))) {
+                    return None;
+                }
+                let (p, false) = exact_prop_how(et, h)? else {
+                    return None;
+                };
+                (p == "name" || et.keys.contains(&p)).then_some(i)
+            })
+            .collect()
+    };
+    let anchored_cols: Vec<(&EntityTypeDef, Vec<usize>)> = schema
+        .entity_types
+        .iter()
+        .filter_map(|et| {
+            let cols = anchor_cols(et);
+            (!cols.is_empty()).then_some((et, cols))
+        })
+        .collect();
+    if let Some((_, first_cols)) = anchored_cols.first() {
+        if anchored_cols.iter().all(|(_, cols)| cols == first_cols) {
+            let outgoing: Vec<&EntityTypeDef> = anchored_cols
+                .iter()
+                .map(|(et, _)| *et)
+                .filter(|et| {
+                    let own = type_names(et);
+                    headers.iter().enumerate().any(|(i, h)| {
+                        !first_cols.contains(&i)
+                            && !own.contains(&fold(strip_unit(h)))
+                            && exact_prop(et, h).is_none()
+                            && matches!(
+                                entity_col(schema, &et.name, h),
+                                Some(HeaderRole::Entity {
+                                    rel: Some((_, true)),
+                                    ..
+                                })
+                            )
+                    })
+                })
+                .collect();
+            if let [et] = outgoing.as_slice() {
+                tracing::debug!(
+                    row_type = %et.name,
+                    "row type chosen by shared anchor and unique outgoing relation header"
+                );
+                return Some(et);
+            }
+        }
+    }
     None
 }
 
@@ -1306,9 +1365,10 @@ pub fn plan_named(
                 }
                 None => {}
             }
-            // The row type's own property that is another type's key: both roles, when a
-            // relation joins the two types.
-            if matches!(&role, Some(HeaderRole::Prop(..))) {
+            // The row type's own property that is another type's key or linked entity
+            // column: both roles, when a relation joins the two types.
+            if let Some(HeaderRole::Prop(_, p)) = &role {
+                let mut referenced = false;
                 if let Some(o) = junction::key_type(schema, h).filter(|o| o.name != et.name) {
                     let rel = key_link(schema, &et.name, &o.name, &f);
                     if !matches!(&rel, Err(fits) if fits.is_empty()) {
@@ -1321,6 +1381,24 @@ pub fn plan_named(
                             },
                         ));
                         entity_types_named.insert(o.name.clone());
+                        referenced = true;
+                    }
+                }
+                if !referenced && !et.keys.contains(p) {
+                    if let Some(HeaderRole::Entity {
+                        ty,
+                        rel: Some((rel_name, row_is_source)),
+                    }) = entity_col(schema, &et.name, h)
+                    {
+                        tracing::info!(header = %h, row_type = %et.name, references = %ty, relation = %rel_name, "non-key property column also references a linked entity type");
+                        entity_types_named.insert(ty.clone());
+                        out.references.push((
+                            i,
+                            HeaderRole::Entity {
+                                ty,
+                                rel: Some((rel_name, row_is_source)),
+                            },
+                        ));
                     }
                 }
             }
@@ -1775,5 +1853,81 @@ entity_types:
         let p = plan(&s, &heads("Full Name,Company Name,Job Title"), &[]);
         assert_eq!(p.columns[0], name());
         assert_eq!(p.columns[1], employer());
+    }
+
+    #[test]
+    fn non_key_property_matching_entity_col_adds_reference_without_touching_own_key() {
+        let induced: OntologySchema = serde_yaml::from_str(
+            r#"
+entity_types:
+  - name: Person
+    keys: [name]
+    properties:
+      name: { type: string, required: true }
+      role: { type: string }
+      language: { type: string }
+      organization: { type: string }
+  - name: Language
+    keys: [name]
+    properties:
+      name: { type: string, required: true }
+  - name: Organization
+    keys: [name]
+    properties:
+      name: { type: string, required: true }
+relation_types:
+  - { name: HAS_LANGUAGE, source: Person, target: Language }
+  - { name: HAS_ORGANIZATION, source: Person, target: Organization }
+"#,
+        )
+        .unwrap();
+        let p = plan(&induced, &heads("person,role,language,organization"), &[]);
+        assert_eq!(p.row_type.as_deref(), Some("Person"));
+        assert_eq!(
+            p.columns,
+            vec![name(), prop("role"), prop("language"), prop("organization"),]
+        );
+        assert_eq!(
+            p.references,
+            vec![
+                (
+                    2,
+                    HeaderRole::Entity {
+                        ty: "Language".into(),
+                        rel: Some(("HAS_LANGUAGE".into(), true)),
+                    }
+                ),
+                (
+                    3,
+                    HeaderRole::Entity {
+                        ty: "Organization".into(),
+                        rel: Some(("HAS_ORGANIZATION".into(), true)),
+                    }
+                ),
+            ]
+        );
+
+        // A type's own key property (`product_id` on `Product`) must not gain an incoming
+        // `entity_col` reference from `Order --HAS_PRODUCT--> Product`.
+        let keyed: OntologySchema = serde_yaml::from_str(
+            r#"
+entity_types:
+  - name: Product
+    keys: [product_id]
+    properties:
+      product_id: { type: string, required: true }
+      name: { type: string }
+  - name: Order
+    keys: [order_id]
+    properties:
+      order_id: { type: string, required: true }
+relation_types:
+  - { name: HAS_PRODUCT, source: Order, target: Product }
+"#,
+        )
+        .unwrap();
+        let p = plan(&keyed, &heads("product_id,name"), &[]);
+        assert_eq!(p.row_type.as_deref(), Some("Product"));
+        assert!(p.references.is_empty(), "{:?}", p.references);
     }
 }

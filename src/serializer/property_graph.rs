@@ -7,7 +7,9 @@ use tracing::warn;
 use super::auto_ontology_mcp::{relation_key_name, store_names, StoreNames};
 use crate::ir::{Entity, ExtractionMeta, HeldFact, OntologyIR, ProposedExtensions, Relation};
 use crate::pipeline::lineage::{TypedBy, TypedByCount, AI_TYPED_WARNING};
-use crate::schema::{EntityTypeDef, OntologySchema, RelationTypeDef, SchemaConstraint, SchemaMode};
+use crate::schema::{
+    EntityTypeDef, OntologySchema, RelationTypeDef, SavedQuery, SchemaConstraint, SchemaMode,
+};
 
 /// The format's name, stated in `meta.contract` so a reader (Meta Ontology Lean, a
 /// graph loader) can check what it was handed. `tests/fixtures/property_graph/` keeps an
@@ -28,7 +30,8 @@ pub const CONTRACT: &str = "ontology-anything-property-graph";
 /// `source_id` / `target_id` stay, naming the first two roles. A binary relation with
 /// properties keeps the 1.3 shape: no `roles`. Keys under `schema` follow the schema
 /// file: an optional rule key (`disjoint_with`, a property's `unit`, `same_as`...) is
-/// written only when the input schema states it, so it does not change the version.
+/// written only when the input schema states it, so it does not change the version;
+/// the same holds for `schema.saved_queries` (the saved SQL of an auto-ontology-mcp export).
 /// The same holds for `meta` keys that describe the run and appear only when they have
 /// something to say (`schema_derived_from`, `schema_not_exported` with the
 /// `not_exported` block of a Meta Ontology Lean export as written, `schema_contradictions`
@@ -282,6 +285,8 @@ struct SchemaOut<'a> {
     entity_types: Vec<EntityTypeOut<'a>>,
     relation_types: Cow<'a, [RelationTypeDef]>,
     constraints: &'a [SchemaConstraint],
+    #[serde(skip_serializing_if = "<[SavedQuery]>::is_empty")]
+    saved_queries: &'a [SavedQuery],
 }
 
 fn schema_out<'a>(schema: &'a OntologySchema, names: &'a [StoreNames]) -> SchemaOut<'a> {
@@ -298,6 +303,7 @@ fn schema_out<'a>(schema: &'a OntologySchema, names: &'a [StoreNames]) -> Schema
             .collect(),
         relation_types: keyed_relations(&schema.relation_types, names),
         constraints: &schema.constraints,
+        saved_queries: &schema.saved_queries,
     }
 }
 

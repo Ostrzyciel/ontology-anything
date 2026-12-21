@@ -221,6 +221,7 @@ fn open_schema() -> OntologySchema {
             },
         ],
         constraints: vec![],
+        saved_queries: Vec::new(),
     }
 }
 
